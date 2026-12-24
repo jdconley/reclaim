@@ -70,7 +70,7 @@ fn device_support(home: &Path) -> Vec<Detection> {
         })
         .collect();
     // Most recently modified first, so the entries to keep are a simple prefix.
-    by_mtime.sort_by(|a, b| b.1.cmp(&a.1));
+    by_mtime.sort_by_key(|(_, modified)| std::cmp::Reverse(*modified));
 
     by_mtime
         .into_iter()
