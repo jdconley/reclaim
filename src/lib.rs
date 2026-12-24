@@ -23,6 +23,7 @@ pub mod detectors;
 pub mod git;
 pub mod json;
 pub mod model;
+pub mod process;
 pub mod safety;
 #[cfg(test)]
 pub mod testutil;

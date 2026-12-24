@@ -3,6 +3,7 @@
 //! session. This was the exact gap that bit us by hand more than once: a directory can be
 //! git-ignored and look abandoned while a process is still quietly using it.
 
+use crate::process::{self, DEFAULT_TIMEOUT};
 use std::path::Path;
 use std::process::Command;
 
@@ -26,12 +27,14 @@ impl std::fmt::Display for ActiveUser {
 /// the same check used by hand throughout this project's history to confirm a worktree's build
 /// output was not still backing a live dev server before deleting it.
 pub fn active_users(path: &Path) -> Vec<ActiveUser> {
-    let Ok(output) = Command::new("lsof").arg("+D").arg(path).output() else {
-        // `lsof` is not installed (unlikely on macOS/Linux, but not guaranteed). Erring toward
-        // caution here would block every cleanup on every machine without lsof, which is worse
-        // than the (small) residual risk on a platform we cannot check; higher-level callers
-        // combine this with the git-ignored check so a false negative here is not the only
-        // guard. A missing binary is reported as "could not determine" via an empty result.
+    let mut cmd = Command::new("lsof");
+    cmd.arg("+D").arg(path);
+    // `lsof` can be slow to walk a very large directory tree, and (like `git`) must never be
+    // allowed to hang `reclaim` forever if it stalls. Any failure or timeout here, including
+    // `lsof` simply not being installed, is treated as "could not determine": higher-level
+    // callers combine this with the git-ignore check, so a false negative here is not the only
+    // safety guard.
+    let Ok(output) = process::run_with_timeout(cmd, DEFAULT_TIMEOUT) else {
         return Vec::new();
     };
 
