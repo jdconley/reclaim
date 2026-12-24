@@ -1,0 +1,30 @@
+[package]
+name = "reclaim"
+version = "0.1.0"
+edition = "2021"
+authors = ["JD Conley"]
+description = "A zero-dependency, memory-safe Rust CLI that finds and safely reclaims disk space from dev-tool caches and AI coding agent worktree bloat."
+license = "MIT"
+repository = "https://github.com/jdconley/reclaim"
+readme = "README.md"
+keywords = ["disk-usage", "cleanup", "cli", "devtools"]
+categories = ["command-line-utilities", "filesystem"]
+
+[lib]
+name = "reclaim"
+path = "src/lib.rs"
+
+[[bin]]
+name = "reclaim"
+path = "src/main.rs"
+
+[dependencies]
+
+[dev-dependencies]
+
+[profile.release]
+opt-level = 3
+lto = true
+
+[lints.rust]
+unsafe_code = "forbid"
