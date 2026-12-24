@@ -89,6 +89,20 @@ will call it cleanable:
 
 Only candidates that clear both checks are ever deleted, and only with `clean --yes`.
 
+## Performance notes
+
+The `gitignored` detector spawns one `git` subprocess per discovered repository (`git clean
+-ndX`, plus `check-ignore`/`status --porcelain` for any candidate it finds), parallelized across
+available CPU cores. Every subprocess call is bounded by a 20-second timeout (`src/process.rs`),
+so a single stuck repository (a credential prompt, a corrupt index, a network-mounted checkout)
+cannot hang the whole scan forever. On a `~/src` with only a handful of repos this is effectively
+instant. On a large, worktree-heavy home directory (dozens of AI-agent worktrees per monorepo,
+possibly hundreds of repos total under `~/.codex/worktrees`, `~/.t3/worktrees`, and `~/src`
+combined), real-world testing showed this category alone can take several minutes of wall-clock
+time, even fully parallelized, simply because of the sheer number of `git` invocations required.
+The other categories (`xcode`, `package-caches`, `antigravity`) check a small, fixed set of known
+paths and complete in well under a second regardless of scale.
+
 ## Design notes
 
 - The parallel directory walker (`src/walk.rs`) is a small `std::thread` worker pool over a
