@@ -1,0 +1,12 @@
+{
+  "name": "reclaim",
+  "description": "Safely free disk space on a development machine.",
+  "owner": { "name": "JD Conley" },
+  "plugins": [
+    {
+      "name": "reclaim",
+      "source": "./",
+      "description": "Find and safely free disk space used by build output, caches and AI agent worktrees."
+    }
+  ]
+}

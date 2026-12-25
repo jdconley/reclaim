@@ -20,7 +20,6 @@
 pub mod activity;
 pub mod cli;
 pub mod detectors;
-pub mod exclude;
 pub mod format;
 pub mod git;
 pub mod json;
@@ -30,6 +29,7 @@ pub mod process;
 pub mod progress;
 pub mod safety;
 pub mod scene;
+pub mod scope;
 #[cfg(test)]
 pub mod testutil;
 pub mod walk;

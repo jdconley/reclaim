@@ -31,18 +31,13 @@ impl Detector for GitignoredDetector {
         scan.progress.stage(Stage::Repos, None);
         let mut repos = Vec::new();
         for root in harness_worktree_roots(home) {
-            if !root.exists() || scan.exclusions.covers(&root) {
+            if !root.exists() || scan.scope.excluded.covers(&root) {
                 continue;
             }
             // A bounded depth: these roots have a known, shallow shape (one or two levels of
             // worktree directories before reaching an actual repo checkout), not an arbitrary
             // deep tree, so there is no need (and no safe way) to scan without a limit.
-            repos.extend(git::find_repo_roots(
-                &root,
-                6,
-                scan.exclusions,
-                scan.progress,
-            ));
+            repos.extend(git::find_repo_roots(&root, 6, scan.scope, scan.progress));
         }
 
         // Each repository needs its own `git clean -ndX` subprocess; run one after another, those

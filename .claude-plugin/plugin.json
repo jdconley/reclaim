@@ -1,0 +1,9 @@
+{
+  "name": "reclaim",
+  "description": "Find and safely free disk space used by build output, caches and AI agent worktrees.",
+  "author": { "name": "JD Conley" },
+  "homepage": "https://github.com/jdconley/reclaim",
+  "repository": "https://github.com/jdconley/reclaim",
+  "license": "MIT",
+  "keywords": ["disk-space", "cleanup", "worktrees", "cache", "xcode"]
+}

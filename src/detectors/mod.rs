@@ -7,10 +7,10 @@ pub mod caches;
 pub mod gitignored;
 pub mod xcode;
 
-use crate::exclude::Exclusions;
 use crate::model::Candidate;
 use crate::progress::Progress;
 use crate::safety::RepoContext;
+use crate::scope::Scope;
 use std::path::Path;
 
 /// One candidate paired with the safety context it needs to be assessed with.
@@ -23,9 +23,9 @@ pub struct Detection {
 pub struct Scan<'a> {
     /// The user's home directory.
     pub home: &'a Path,
-    /// Folders not to look into. The CLI also filters what detectors return, so honoring this
-    /// only saves a detector time.
-    pub exclusions: &'a Exclusions,
+    /// Where to look. The CLI also filters what detectors return, so honoring this only saves a
+    /// detector time.
+    pub scope: &'a Scope,
     pub progress: &'a Progress,
 }
 
@@ -35,7 +35,7 @@ impl<'a> Scan<'a> {
     pub fn quiet(home: &'a Path) -> Self {
         Self {
             home,
-            exclusions: Box::leak(Box::default()),
+            scope: Box::leak(Box::default()),
             progress: Box::leak(Box::new(Progress::hidden())),
         }
     }

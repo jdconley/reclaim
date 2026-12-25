@@ -2,10 +2,10 @@
 //! logic (`.gitignore`, `.git/info/exclude`, global excludes, nested `.gitignore` files are all
 //! already handled correctly by git itself); it only ever asks git for an answer.
 
-use crate::exclude::Exclusions;
 use crate::parallel::default_threads;
 use crate::process::{self, DEFAULT_TIMEOUT};
 use crate::progress::Progress;
+use crate::scope::Scope;
 use std::collections::VecDeque;
 use std::ffi::OsString;
 use std::os::unix::ffi::OsStringExt;
@@ -162,24 +162,27 @@ pub fn is_clean(repo_root: &Path) -> Result<bool, String> {
 /// output and `node_modules` trees are counted, and a single-threaded `read_dir` recursion over
 /// that is slow purely from syscall latency, independent of how small `max_depth` is kept.
 ///
-/// `start` must not be in an excluded folder itself; excluded folders below it are not entered.
+/// `start` must not be in an excluded folder itself; excluded folders below it are not entered. If
+/// the scope is limited to some folders, only those and the ones on the way to them are entered:
+/// the repository that decides about a folder is often above it.
 pub fn find_repo_roots(
     start: &Path,
     max_depth: usize,
-    exclusions: &Exclusions,
+    scope: &Scope,
     progress: &Progress,
 ) -> Vec<PathBuf> {
+    let wanted = scope.only.is_empty() || scope.only.covers(start);
     let search = RepoSearch {
-        queue: Mutex::new(VecDeque::from([(start.to_path_buf(), max_depth)])),
+        queue: Mutex::new(VecDeque::from([(start.to_path_buf(), max_depth, wanted)])),
         cvar: Condvar::new(),
         pending: AtomicUsize::new(1),
         roots: Mutex::new(Vec::new()),
-        exclusions,
+        scope,
         progress,
     };
-    thread::scope(|scope| {
+    thread::scope(|threads| {
         for _ in 0..default_threads() {
-            scope.spawn(|| repo_search_worker(&search));
+            threads.spawn(|| repo_search_worker(&search));
         }
     });
     match search.roots.into_inner() {
@@ -189,11 +192,12 @@ pub fn find_repo_roots(
 }
 
 struct RepoSearch<'a> {
-    queue: Mutex<VecDeque<(PathBuf, usize)>>,
+    /// Folders to visit, how much deeper to go, and whether they are inside a wanted folder.
+    queue: Mutex<VecDeque<(PathBuf, usize, bool)>>,
     cvar: Condvar,
     pending: AtomicUsize,
     roots: Mutex<Vec<PathBuf>>,
-    exclusions: &'a Exclusions,
+    scope: &'a Scope,
     progress: &'a Progress,
 }
 
@@ -220,10 +224,10 @@ fn repo_search_worker(search: &RepoSearch) {
             }
         };
 
-        let Some((dir, depth_remaining)) = next else {
+        let Some((dir, depth_remaining, wanted)) = next else {
             break;
         };
-        visit_for_repos(search, &dir, depth_remaining);
+        visit_for_repos(search, &dir, depth_remaining, wanted);
 
         if search.pending.fetch_sub(1, Ordering::SeqCst) == 1 {
             search.cvar.notify_all();
@@ -231,8 +235,10 @@ fn repo_search_worker(search: &RepoSearch) {
     }
 }
 
-fn visit_for_repos(search: &RepoSearch, dir: &Path, depth_remaining: usize) {
-    if search.exclusions.is_excluded(dir) {
+fn visit_for_repos(search: &RepoSearch, dir: &Path, depth_remaining: usize, wanted: bool) {
+    let only = &search.scope.only;
+    let wanted = wanted || only.lists(dir);
+    if search.scope.excluded.lists(dir) || (!wanted && only.inside(dir).is_none()) {
         return;
     }
     search.progress.glance(dir);
@@ -270,7 +276,7 @@ fn visit_for_repos(search: &RepoSearch, dir: &Path, depth_remaining: usize) {
                 Ok(guard) => guard,
                 Err(poisoned) => poisoned.into_inner(),
             };
-            queue.push_back((entry.path(), depth_remaining - 1));
+            queue.push_back((entry.path(), depth_remaining - 1, wanted));
         }
         search.cvar.notify_one();
     }
@@ -398,12 +404,21 @@ mod tests {
             init_repo(&repo);
         }
 
-        let find = |exclusions: &Exclusions| {
-            find_repo_roots(dir.path(), 4, exclusions, &Progress::hidden())
-        };
-        assert_eq!(find(&Exclusions::default()).len(), 2);
+        let find = |scope: &Scope| find_repo_roots(dir.path(), 4, scope, &Progress::hidden());
+        assert_eq!(find(&Scope::default()).len(), 2);
 
-        let exclusions = Exclusions::new(&[worktrees.join("one")]).unwrap();
-        assert_eq!(find(&exclusions), [worktrees.join("two")]);
+        let one = [worktrees.join("one")];
+        let excluded = Scope::new(&one, &[]).unwrap();
+        assert_eq!(find(&excluded), [worktrees.join("two")]);
+
+        // The repository around a wanted folder is found, and no other.
+        let inner = one[0].join("a/b");
+        fs::create_dir_all(&inner).unwrap();
+        for only in [&one[0], &inner] {
+            let only = Scope::new(&[], std::slice::from_ref(only)).unwrap();
+            assert_eq!(find(&only), one);
+        }
+        let above = Scope::new(&[], &[dir.path().to_path_buf()]).unwrap();
+        assert_eq!(find(&above).len(), 2);
     }
 }

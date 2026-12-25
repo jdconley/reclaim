@@ -6,7 +6,6 @@
 use crate::activity::OpenFiles;
 use crate::detectors::gitignored::GitignoredDetector;
 use crate::detectors::{self, Detection, Detector, Scan};
-use crate::exclude::Exclusions;
 use crate::format;
 use crate::json::Value;
 use crate::model::{Candidate, Finding, Removal, SkipReason, Verdict};
@@ -14,9 +13,10 @@ use crate::parallel::{self, default_threads};
 use crate::process;
 use crate::progress::{Progress, Stage};
 use crate::safety::{self, RepoContext};
+use crate::scope::Scope;
 use crate::walk;
-use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::collections::{BTreeMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 use std::time::{Duration, Instant};
 
@@ -42,6 +42,7 @@ COMMANDS:
     --version            Show the version
 
 OPTIONS (scan, clean):
+    --only <DIR>          Touch nothing outside this folder (repeatable)
     --exclude <DIR>       Leave this folder and everything in it alone (repeatable)
     --category <NAME>    Only run the named detector (repeatable); see `reclaim categories`
     --json                Emit machine-readable JSON instead of a table
@@ -53,6 +54,13 @@ A candidate is only shown as cleanable if no running process has it open. One fo
 repository must also be ignored by that repository, which must have no uncommitted changes, and
 must not hold files that look like secrets or databases. All of this is checked again right
 before deleting. Nothing outside a candidate's own path is ever touched.
+
+SCRIPTS AND AI AGENTS:
+    1. reclaim scan --json > scan.json     Deletes nothing. Can take minutes and print a lot.
+    2. Show the user the biggest items, and let them choose.
+    3. reclaim clean --yes --json --only <PATH> --only <PATH>
+                                           Deletes what they chose and nothing else.
+    `summary` in the JSON has the totals. The exit code is 0 only if everything worked.
 ";
 
 fn home_dir() -> Option<PathBuf> {
@@ -62,6 +70,7 @@ fn home_dir() -> Option<PathBuf> {
 struct Options {
     categories: Vec<String>,
     exclude: Vec<PathBuf>,
+    only: Vec<PathBuf>,
     progress: bool,
     json: bool,
     yes: bool,
@@ -73,6 +82,7 @@ impl Default for Options {
         Self {
             categories: Vec::new(),
             exclude: Vec::new(),
+            only: Vec::new(),
             progress: true,
             json: false,
             yes: false,
@@ -95,6 +105,11 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
                 i += 1;
                 let value = args.get(i).ok_or("--exclude requires a folder")?;
                 options.exclude.push(PathBuf::from(value));
+            }
+            "--only" => {
+                i += 1;
+                let value = args.get(i).ok_or("--only requires a folder")?;
+                options.only.push(PathBuf::from(value));
             }
             "--no-progress" => options.progress = false,
             "--json" => options.json = true,
@@ -193,8 +208,8 @@ fn run_scan_or_clean(options: &Options, is_clean: bool) -> bool {
         selected
     };
 
-    let exclusions = match Exclusions::new(&options.exclude) {
-        Ok(exclusions) => exclusions,
+    let scope = match Scope::new(&options.exclude, &options.only) {
+        Ok(scope) => scope,
         Err(err) => return fail(&err),
     };
     let deleting = is_clean && options.yes;
@@ -211,11 +226,18 @@ fn run_scan_or_clean(options: &Options, is_clean: bool) -> bool {
         }
         detections.extend(detector.detect(&Scan {
             home: &home,
-            exclusions: &exclusions,
+            scope: &scope,
             progress: &progress,
         }));
     }
-    detections.retain(|detection| !exclusions.covers(&detection.candidate.path));
+    detections.retain(|detection| scope.covers(&detection.candidate.path));
+    let found = detections.iter().map(|d| d.candidate.path.as_path());
+    for folder in scope.only.without(found) {
+        progress.warn(format!(
+            "warning: found nothing to reclaim in {}",
+            folder.display()
+        ));
+    }
 
     // Checking is one git subprocess after another per candidate, so it runs in parallel. Sizing
     // is parallel within each candidate already.
@@ -223,7 +245,7 @@ fn run_scan_or_clean(options: &Options, is_clean: bool) -> bool {
     let open_files = OpenFiles::capture();
     let verdicts = parallel::map(&detections, default_threads(), |detection| {
         let _work = progress.work(&detection.candidate.path);
-        if let Some(excluded) = exclusions.inside(&detection.candidate.path) {
+        if let Some(excluded) = scope.excluded.inside(&detection.candidate.path) {
             return Verdict::Skip(SkipReason::Excluded(excluded.display().to_string()));
         }
         let verdict = safety::assess(&detection.candidate, detection.context, &open_files);
@@ -268,7 +290,7 @@ fn run_scan_or_clean(options: &Options, is_clean: bool) -> bool {
 
     progress.finish();
     if options.json {
-        print_json(&findings, is_clean, options.yes, &deleted);
+        print_json(&findings, is_clean, deleting, &deleted);
     } else {
         print_table(&findings, is_clean, options.yes, &deleted);
         let (folders, bytes) = if deleting {
@@ -445,21 +467,20 @@ fn print_table(
     }
 }
 
-fn print_json(
-    findings: &[Finding],
-    is_clean: bool,
-    actually_deleted: bool,
-    deleted: &[DeleteOutcome],
-) {
+fn print_json(findings: &[Finding], is_clean: bool, deleting: bool, deleted: &[DeleteOutcome]) {
     let mut root = BTreeMap::new();
     root.insert(
         "mode".to_string(),
         Value::String(if is_clean { "clean" } else { "scan" }.to_string()),
     );
-    root.insert(
-        "deleted".to_string(),
-        Value::Bool(is_clean && actually_deleted),
-    );
+    root.insert("deleted".to_string(), Value::Bool(deleting));
+    root.insert("summary".to_string(), summary(findings));
+
+    let gone: HashSet<&Path> = deleted
+        .iter()
+        .filter(|outcome| outcome.error.is_none())
+        .map(|outcome| outcome.path.as_path())
+        .collect();
 
     let items: Vec<Value> = findings
         .iter()
@@ -494,12 +515,16 @@ fn print_json(
                     obj.insert("skip_detail".to_string(), Value::String(reason.to_string()));
                 }
             }
+            if deleting {
+                let gone = gone.contains(finding.candidate.path.as_path());
+                obj.insert("deleted".to_string(), Value::Bool(gone));
+            }
             Value::Object(obj)
         })
         .collect();
     root.insert("items".to_string(), Value::Array(items));
 
-    if !deleted.is_empty() {
+    if deleting {
         let errors: Vec<Value> = deleted
             .iter()
             .filter_map(|d| {
@@ -524,6 +549,27 @@ fn print_json(
     }
 
     outln!("{}", Value::Object(root).to_json());
+}
+
+/// The totals, so that reading them does not take reading every item.
+fn summary(findings: &[Finding]) -> Value {
+    let (count, bytes) = total(findings.iter().filter_map(|finding| finding.bytes));
+    let mut skipped: BTreeMap<String, Value> = BTreeMap::new();
+    for finding in findings {
+        if let Verdict::Skip(reason) = &finding.verdict {
+            let count = skipped
+                .entry(skip_reason_code(reason))
+                .or_insert(Value::Number(0.0));
+            if let Value::Number(count) = count {
+                *count += 1.0;
+            }
+        }
+    }
+    Value::Object(BTreeMap::from([
+        ("safe_bytes".to_string(), Value::Number(bytes as f64)),
+        ("safe_items".to_string(), Value::Number(count as f64)),
+        ("skipped_items".to_string(), Value::Object(skipped)),
+    ]))
 }
 
 fn skip_reason_code(reason: &SkipReason) -> String {
@@ -556,6 +602,8 @@ mod tests {
             "2".to_string(),
             "--exclude".to_string(),
             "/keep".to_string(),
+            "--only".to_string(),
+            "/mine".to_string(),
         ];
         let options = parse_options(&args).unwrap();
         assert_eq!(options.categories, vec!["xcode", "gitignored"]);
@@ -563,6 +611,7 @@ mod tests {
         assert!(options.yes);
         assert_eq!(options.threads, 2);
         assert_eq!(options.exclude, [PathBuf::from("/keep")]);
+        assert_eq!(options.only, [PathBuf::from("/mine")]);
     }
 
     #[test]
@@ -576,6 +625,7 @@ mod tests {
         assert!(parse_options(&["--category".to_string()]).is_err());
         assert!(parse_options(&["--threads".to_string()]).is_err());
         assert!(parse_options(&["--exclude".to_string()]).is_err());
+        assert!(parse_options(&["--only".to_string()]).is_err());
     }
 
     #[test]

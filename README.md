@@ -67,6 +67,24 @@ cargo install --git https://github.com/jdconley/reclaim
 `reclaim` runs `git` and `lsof`, which macOS already has once the Xcode Command Line Tools are
 installed. Without `lsof` it reports everything as skipped.
 
+## Use it from an AI agent
+
+This repository is also a plugin with one skill, [`skills/reclaim`](skills/reclaim/SKILL.md). It
+teaches an agent to scan, show you what is worth deleting, and delete only what you picked. Install
+`reclaim` itself as above, or let the agent offer to. Then ask something like "my disk is full, what
+can I delete?"
+
+| Agent | Install |
+|---|---|
+| Any, with [skills.sh](https://skills.sh) | `npx skills add jdconley/reclaim -g` |
+| Claude Code | `claude plugin marketplace add jdconley/reclaim`<br>`claude plugin install reclaim@reclaim` |
+| Codex and the ChatGPT desktop app | `codex plugin marketplace add jdconley/reclaim`<br>`codex plugin add reclaim@reclaim` |
+| Antigravity | `agy plugin install https://github.com/jdconley/reclaim` |
+| T3 Code | Nothing of its own: it uses what you installed for the agent it runs, such as Claude Code or Codex |
+
+The skill needs a shell on your machine, so it cannot help in a chat that runs only in the cloud,
+such as ChatGPT on the web.
+
 ## Usage
 
 ```sh
@@ -76,6 +94,7 @@ reclaim scan --category xcode --category gitignored
 reclaim clean                # same report as scan (dry run by default)
 reclaim clean --yes          # actually delete the safe candidates found above
 reclaim scan --exclude ~/src/art --exclude ~/src/app/downloads   # leave these alone
+reclaim clean --yes --only ~/src/app/target   # touch nothing but this
 reclaim scan --json          # machine-readable output for scripting
 ```
 
@@ -89,6 +108,12 @@ deleted, and lists what and why.
 larger folder that contains an excluded one is not deleted either; it is listed as skipped.
 Exclusions are not remembered, so pass the same ones to `clean --yes` as to the scan you read. A
 folder that does not exist is an error, so that a typo cannot get something deleted.
+
+`--only` is the opposite: nothing outside that folder is looked at or deleted. It never adds
+anything a full scan would not find, and it is much faster, since other repositories are skipped.
+
+`--json` prints a `summary` with the totals, then every item, largest first. After `clean --yes`,
+each item says whether it was `deleted`, and `bytes_freed` and `delete_errors` give the outcome.
 
 In a terminal, both commands show what they are doing while they work. That display goes to stderr
 and never appears in piped or scripted output. `--no-progress` turns it off, and `NO_COLOR=1` turns

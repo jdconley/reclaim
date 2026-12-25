@@ -1,0 +1,24 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "reclaim",
+  "description": "Find and safely free disk space used by build output, caches and AI agent worktrees.",
+  "author": { "name": "JD Conley" },
+  "homepage": "https://github.com/jdconley/reclaim",
+  "repository": "https://github.com/jdconley/reclaim",
+  "license": "MIT",
+  "keywords": ["disk-space", "cleanup", "worktrees", "cache", "xcode"],
+  "extensions": {
+    "com.openai": {
+      "interface": {
+        "displayName": "reclaim",
+        "shortDescription": "Safely free disk space on a development machine",
+        "developerName": "JD Conley",
+        "category": "Productivity",
+        "websiteURL": "https://github.com/jdconley/reclaim",
+        "defaultPrompt": ["Find what I can safely delete to free up disk space."],
+        "composerIcon": "./assets/icon.png",
+        "logo": "./assets/icon.png"
+      }
+    }
+  }
+}

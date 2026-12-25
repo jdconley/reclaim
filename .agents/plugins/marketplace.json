@@ -1,0 +1,11 @@
+{
+  "name": "reclaim",
+  "plugins": [
+    {
+      "name": "reclaim",
+      "source": { "source": "url", "url": "https://github.com/jdconley/reclaim.git" },
+      "policy": { "installation": "AVAILABLE", "authentication": "ON_INSTALL" },
+      "category": "Productivity"
+    }
+  ]
+}
