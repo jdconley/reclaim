@@ -80,9 +80,10 @@ user never saw. Do that only if they asked for exactly that. `--exclude <DIR>` p
 ## 5. Report
 
 From the JSON: `bytes_freed`, anything in `delete_errors`, and chosen items with `"deleted": false`
-along with their `skip_detail`. The exit code is 0 only if every deletion worked. Files that
-macOS cloned, as pnpm does, share their space invisibly, so the disk may gain less than `bytes_freed`: compare
-`df -k ~` before and after, and report the real change if it differs.
+along with their `skip_detail`. The exit code is 0 only if every deletion worked. Compare
+`df -k ~` before and after, and report both numbers if they differ. Do not guess at the cause: files
+that macOS cloned, as pnpm does, share their space invisibly, but other programs also use the disk
+in the meantime.
 
 ## Do not work around a refusal
 
