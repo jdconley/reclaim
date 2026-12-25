@@ -68,7 +68,7 @@ fn look(stage: Stage) -> Look {
         Stage::Safety => Look {
             title: "Making sure it is safe",
             label: "folders passed every check",
-            items: "folders checked",
+            items: "checked",
             junk: [221, 185, 228, 179, 143],
             quips: &[
                 "Spotted a .env in there? Then it is off the menu.",
@@ -81,7 +81,7 @@ fn look(stage: Stage) -> Look {
         Stage::Weigh => Look {
             title: "Weighing the junk",
             label: "reclaimable so far",
-            items: "folders weighed",
+            items: "weighed",
             junk: [203, 214, 75, 176, 221],
             quips: &[
                 "It is not hoarding if it is in a cache. Except it is.",
@@ -94,7 +94,7 @@ fn look(stage: Stage) -> Look {
         Stage::Delete => Look {
             title: "Taking out the trash",
             label: "freed so far",
-            items: "folders gone",
+            items: "gone",
             junk: [203, 167, 210, 124, 217],
             quips: &[
                 "Nom.",
@@ -432,7 +432,7 @@ fn of_total(done: usize, total: usize, items: &str) -> String {
 fn floppies(bytes: u64) -> Option<(Style, String)> {
     let disks = bytes / FLOPPY_DISK;
     (disks >= 100).then(|| {
-        let text = format!("that is {} floppy disks", format::count(disks));
+        let text = format!("= {} floppy disks", format::count(disks));
         (Style::Dim, text)
     })
 }
