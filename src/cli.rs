@@ -3,14 +3,26 @@
 //! crate like `clap`; the surface area (three subcommands, a handful of flags) is small enough
 //! that this stays simple and keeps the zero-dependency guarantee.
 
+use crate::activity::OpenFiles;
 use crate::detectors::{self, Detection};
 use crate::json::Value;
-use crate::model::{Finding, SkipReason, Verdict};
-use crate::safety;
+use crate::model::{Candidate, Finding, Removal, SkipReason, Verdict};
+use crate::parallel::{self, default_threads};
+use crate::process;
+use crate::safety::{self, RepoContext};
 use crate::walk;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::process::ExitCode;
+use std::process::{Command, ExitCode};
+use std::time::{Duration, Instant};
+
+/// `println!`, except that a closed stdout (`reclaim scan | head`) is ignored, not a panic.
+macro_rules! outln {
+    ($($arg:tt)*) => {{
+        use std::io::Write;
+        let _ = writeln!(std::io::stdout(), $($arg)*);
+    }};
+}
 
 const USAGE: &str = "\
 reclaim: find and safely reclaim disk space from dev-tool caches and AI agent worktree bloat.
@@ -22,6 +34,8 @@ COMMANDS:
     scan                 Report what reclaim would clean, without deleting anything
     clean                Same as scan, but deletes safe candidates when --yes is given
     categories           List every built-in detector and what it looks for
+    help, --help         Show this message
+    --version            Show the version
 
 OPTIONS (scan, clean):
     --category <NAME>    Only run the named detector (repeatable); see `reclaim categories`
@@ -29,19 +43,14 @@ OPTIONS (scan, clean):
     --yes                 (clean only) Actually delete; without this, clean is a dry run
     --threads <N>         Worker threads used to size each candidate (default: available cores)
 
-Every candidate is checked against the containing repository's own .gitignore and against
-currently running processes before it is ever shown as cleanable. Nothing outside a candidate's
-own path is ever touched.
+A candidate is only shown as cleanable if no running process has it open. One found in a git
+repository must also be ignored by that repository, which must have no uncommitted changes, and
+must not hold files that look like secrets or databases. All of this is checked again right
+before deleting. Nothing outside a candidate's own path is ever touched.
 ";
 
 fn home_dir() -> Option<PathBuf> {
     std::env::var_os("HOME").map(PathBuf::from)
-}
-
-fn default_threads() -> usize {
-    std::thread::available_parallelism()
-        .map(|n| n.get())
-        .unwrap_or(4)
 }
 
 struct Options {
@@ -104,13 +113,21 @@ pub fn run(args: &[String]) -> ExitCode {
 fn execute(args: &[String]) -> bool {
     let rest = &args[1.min(args.len())..];
     let Some(command) = rest.first() else {
-        print!("{USAGE}");
+        outln!("{}", USAGE.trim_end());
         return true;
     };
+    if rest[1..].iter().any(|arg| arg == "-h" || arg == "--help") {
+        outln!("{}", USAGE.trim_end());
+        return true;
+    }
 
     match command.as_str() {
         "-h" | "--help" | "help" => {
-            print!("{USAGE}");
+            outln!("{}", USAGE.trim_end());
+            true
+        }
+        "-V" | "--version" | "version" => {
+            outln!("reclaim {}", env!("CARGO_PKG_VERSION"));
             true
         }
         "categories" => run_categories(),
@@ -133,7 +150,7 @@ fn fail(message: &str) -> bool {
 
 fn run_categories() -> bool {
     for detector in detectors::all() {
-        println!("{:<16} {}", detector.name(), detector.description());
+        outln!("{:<16} {}", detector.name(), detector.description());
     }
     true
 }
@@ -165,36 +182,40 @@ fn run_scan_or_clean(options: &Options, is_clean: bool) -> bool {
         detections.extend(detector.detect(&home));
     }
 
-    let mut findings: Vec<Finding> = detections
+    // Checking is one git subprocess after another per candidate, so it runs in parallel. Sizing
+    // is parallel within each candidate already.
+    let open_files = OpenFiles::capture();
+    let verdicts = parallel::map(&detections, default_threads(), |detection| {
+        safety::assess(&detection.candidate, detection.context, &open_files)
+    });
+    let mut findings: Vec<(Finding, RepoContext)> = detections
         .into_iter()
-        .map(|detection| {
-            let verdict = safety::assess(&detection.candidate, detection.context);
+        .zip(verdicts)
+        .map(|(detection, verdict)| {
             let bytes = match &verdict {
                 Verdict::Safe => walk::size_of(&detection.candidate.path, options.threads)
                     .ok()
                     .map(|report| report.bytes),
                 Verdict::Skip(_) => None,
             };
-            Finding {
+            let finding = Finding {
                 candidate: detection.candidate,
                 verdict,
                 bytes,
-            }
+            };
+            (finding, detection.context)
         })
         .collect();
 
     // Largest-first among the safe findings; skipped findings are reported afterward.
-    findings.sort_by(|a, b| {
-        let a_bytes = a.bytes.unwrap_or(0);
-        let b_bytes = b.bytes.unwrap_or(0);
-        b_bytes.cmp(&a_bytes)
-    });
+    findings.sort_by_key(|(finding, _)| std::cmp::Reverse(finding.bytes.unwrap_or(0)));
 
     let deleted = if is_clean && options.yes {
         delete_safe_findings(&findings)
     } else {
         Vec::new()
     };
+    let findings: Vec<Finding> = findings.into_iter().map(|(finding, _)| finding).collect();
 
     if options.json {
         print_json(&findings, is_clean, options.yes, &deleted);
@@ -202,7 +223,7 @@ fn run_scan_or_clean(options: &Options, is_clean: bool) -> bool {
         print_table(&findings, is_clean, options.yes, &deleted);
     }
 
-    true
+    deleted.iter().all(|outcome| outcome.error.is_none())
 }
 
 /// The outcome of attempting to delete one safe finding.
@@ -212,24 +233,52 @@ struct DeleteOutcome {
     error: Option<String>,
 }
 
-fn delete_safe_findings(findings: &[Finding]) -> Vec<DeleteOutcome> {
+/// How old the open-files snapshot may be when something is deleted based on it.
+const MAX_SNAPSHOT_AGE: Duration = Duration::from_secs(2);
+
+fn delete_safe_findings(findings: &[(Finding, RepoContext)]) -> Vec<DeleteOutcome> {
+    let mut open_files = OpenFiles::capture();
+    let mut captured = Instant::now();
     findings
         .iter()
-        .filter(|f| f.is_safe())
-        .map(|f| {
-            let bytes = f.bytes.unwrap_or(0);
-            let result = if f.candidate.path.is_dir() {
-                std::fs::remove_dir_all(&f.candidate.path)
-            } else {
-                std::fs::remove_file(&f.candidate.path)
+        .filter(|(finding, _)| finding.is_safe())
+        .map(|(finding, context)| {
+            // Scanning, and deleting everything before this item, can take minutes. Someone may
+            // have started a build here since, so nothing is deleted on the old verdict.
+            if captured.elapsed() > MAX_SNAPSHOT_AGE {
+                open_files = OpenFiles::capture();
+                captured = Instant::now();
+            }
+            let result = match safety::assess(&finding.candidate, *context, &open_files) {
+                Verdict::Safe => remove(&finding.candidate),
+                Verdict::Skip(reason) => Err(format!("no longer safe to delete: {reason}")),
             };
             DeleteOutcome {
-                path: f.candidate.path.clone(),
-                bytes,
-                error: result.err().map(|e| e.to_string()),
+                path: finding.candidate.path.clone(),
+                bytes: finding.bytes.unwrap_or(0),
+                error: result.err(),
             }
         })
         .collect()
+}
+
+fn remove(candidate: &Candidate) -> Result<(), String> {
+    match &candidate.removal {
+        Removal::Directory => {
+            std::fs::remove_dir_all(&candidate.path).map_err(|err| err.to_string())
+        }
+        Removal::Simulator(udid) => {
+            let mut cmd = Command::new("xcrun");
+            cmd.args(["simctl", "delete", udid]);
+            let output = process::run_with_timeout(cmd, Duration::from_secs(120))
+                .map_err(|err| err.to_string())?;
+            if output.status.success() {
+                Ok(())
+            } else {
+                Err(String::from_utf8_lossy(&output.stderr).trim().to_string())
+            }
+        }
+    }
 }
 
 fn print_table(
@@ -242,38 +291,48 @@ fn print_table(
     let skipped: Vec<&Finding> = findings.iter().filter(|f| !f.is_safe()).collect();
 
     if safe.is_empty() && skipped.is_empty() {
-        println!("Nothing found.");
+        outln!("Nothing found.");
         return;
     }
 
-    if !safe.is_empty() {
+    let failed: Vec<(&DeleteOutcome, &str)> = deleted
+        .iter()
+        .filter_map(|outcome| Some((outcome, outcome.error.as_deref()?)))
+        .collect();
+    let listed: Vec<&Finding> = safe
+        .iter()
+        .copied()
+        .filter(|f| !failed.iter().any(|(o, _)| o.path == f.candidate.path))
+        .collect();
+
+    if !listed.is_empty() {
         let verb = if is_clean && actually_deleted {
             "Deleted"
         } else {
             "Would reclaim"
         };
-        println!("{verb}:");
-        for finding in &safe {
+        outln!("{verb}:");
+        for finding in &listed {
             let size = format_bytes(finding.bytes.unwrap_or(0));
-            println!(
+            outln!(
                 "  {:>10}  [{}]  {}",
                 size,
                 finding.candidate.category,
                 finding.candidate.path.display()
             );
-            println!("              {}", finding.candidate.reason);
+            outln!("              {}", finding.candidate.reason);
         }
-        let total: u64 = safe.iter().filter_map(|f| f.bytes).sum();
-        println!("\nTotal: {}", format_bytes(total));
+        let total: u64 = listed.iter().filter_map(|f| f.bytes).sum();
+        outln!("\nTotal: {}", format_bytes(total));
     }
 
     if !skipped.is_empty() {
-        println!("\nSkipped (left untouched):");
+        outln!("\nSkipped (left untouched):");
         for finding in &skipped {
             let Verdict::Skip(reason) = &finding.verdict else {
                 continue;
             };
-            println!(
+            outln!(
                 "  [{}]  {}  -- {}",
                 finding.candidate.category,
                 finding.candidate.path.display(),
@@ -283,15 +342,14 @@ fn print_table(
     }
 
     if is_clean && !actually_deleted && !safe.is_empty() {
-        println!("\nThis was a dry run. Re-run with --yes to actually delete the items above.");
+        outln!("\nThis was a dry run. Re-run with --yes to actually delete the items above.");
     }
 
-    if let Some(first_error) = deleted.iter().find(|d| d.error.is_some()) {
-        eprintln!(
-            "\nwarning: failed to delete {}: {}",
-            first_error.path.display(),
-            first_error.error.as_deref().unwrap_or("unknown error")
-        );
+    if !failed.is_empty() {
+        eprintln!("\nNot deleted, or only partly deleted:");
+        for (outcome, error) in failed {
+            eprintln!("  {}  -- {error}", outcome.path.display());
+        }
     }
 }
 
@@ -373,7 +431,7 @@ fn print_json(
         root.insert("bytes_freed".to_string(), Value::Number(freed as f64));
     }
 
-    println!("{}", Value::Object(root).to_json());
+    outln!("{}", Value::Object(root).to_json());
 }
 
 fn skip_reason_code(reason: &SkipReason) -> String {
@@ -381,6 +439,7 @@ fn skip_reason_code(reason: &SkipReason) -> String {
         SkipReason::InUse(_) => "in_use",
         SkipReason::NotIgnored => "not_ignored",
         SkipReason::NotClean(_) => "not_clean",
+        SkipReason::Precious(_) => "precious",
         SkipReason::Inspection(_) => "inspection_failed",
     }
     .to_string()
@@ -406,6 +465,7 @@ fn format_bytes(bytes: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testutil::temp_dir;
 
     #[test]
     fn formats_bytes_at_each_scale() {
@@ -457,6 +517,36 @@ mod tests {
     fn help_and_no_command_both_succeed() {
         assert!(execute(&["reclaim".to_string()]));
         assert!(execute(&["reclaim".to_string(), "--help".to_string()]));
+    }
+
+    #[test]
+    fn version_and_subcommand_help_succeed() {
+        assert!(execute(&["reclaim".to_string(), "--version".to_string()]));
+        let args = ["reclaim", "scan", "--help"].map(String::from);
+        assert!(execute(&args));
+    }
+
+    #[test]
+    fn deletes_what_is_safe_and_refuses_what_became_busy_since_the_scan() {
+        let dir = temp_dir("cli-delete");
+        let [idle, busy] = ["idle", "busy"].map(|name| dir.path().join(name));
+        for path in [&idle, &busy] {
+            std::fs::create_dir_all(path.join("sub")).unwrap();
+        }
+        let findings = [&idle, &busy].map(|path| {
+            let finding = Finding {
+                candidate: Candidate::new(path.clone(), "test", "cache"),
+                verdict: Verdict::Safe,
+                bytes: Some(1),
+            };
+            (finding, RepoContext::NoRepo)
+        });
+        let _held = std::fs::File::create(busy.join("sub/log")).unwrap();
+
+        let outcomes = delete_safe_findings(&findings);
+        assert!(outcomes[0].error.is_none() && !idle.exists());
+        let error = outcomes[1].error.as_deref().unwrap();
+        assert!(error.contains("no longer safe") && busy.join("sub/log").exists());
     }
 
     #[test]

@@ -10,37 +10,11 @@
 use super::{Detection, Detector};
 use crate::git;
 use crate::model::Candidate;
+use crate::parallel;
 use crate::safety::RepoContext;
 use std::path::{Path, PathBuf};
 
 pub struct GitignoredDetector;
-
-impl GitignoredDetector {
-    /// Run `git clean -ndX` against each repo in `repos`, building a [`Detection`] for every
-    /// path it reports. Split out so it can be called independently per worker-pool chunk.
-    fn scan_repos(&self, repos: &[PathBuf]) -> Vec<Detection> {
-        let mut detections = Vec::new();
-        for repo in repos {
-            let Ok(paths) = git::list_ignored(repo) else {
-                continue;
-            };
-            for path in paths {
-                detections.push(Detection {
-                    candidate: Candidate::new(
-                        path,
-                        self.name(),
-                        format!(
-                            "declared disposable by {}/.gitignore (git clean -ndX)",
-                            repo.display()
-                        ),
-                    ),
-                    context: RepoContext::InRepo,
-                });
-            }
-        }
-        detections
-    }
-}
 
 impl Detector for GitignoredDetector {
     fn name(&self) -> &'static str {
@@ -63,27 +37,28 @@ impl Detector for GitignoredDetector {
             repos.extend(git::find_repo_roots(&root, 6));
         }
 
-        // A real `~/src` can hold dozens of AI-agent worktrees, each needing its own `git clean
-        // -ndX` subprocess (one spawn, wait, and read per repo, timeout-protected but still real
-        // wall-clock time). Running these sequentially was the actual bottleneck observed on a
-        // large real-world `~/src`, not the repo-discovery walk itself, so the list of found
-        // repos is split across a worker pool the same way the walker and repo search are.
-        let threads = std::thread::available_parallelism()
-            .map(|n| n.get())
-            .unwrap_or(4)
-            .max(1);
-        let chunk_size = repos.len().div_ceil(threads).max(1);
+        // Each repository needs its own `git clean -ndX` subprocess; run one after another, those
+        // dominate the scan of a large `~/src`.
+        let ignored = parallel::map(&repos, parallel::default_threads(), |repo| {
+            git::list_ignored(repo)
+        });
 
-        std::thread::scope(|scope| {
-            let handles: Vec<_> = repos
-                .chunks(chunk_size)
-                .map(|chunk| scope.spawn(|| self.scan_repos(chunk)))
-                .collect();
-            handles
-                .into_iter()
-                .flat_map(|handle| handle.join().unwrap_or_default())
-                .collect()
-        })
+        let mut detections = Vec::new();
+        for (repo, paths) in repos.iter().zip(ignored) {
+            let paths = paths.unwrap_or_else(|err| {
+                eprintln!("warning: could not scan {}: {err}", repo.display());
+                Vec::new()
+            });
+            detections.extend(paths.into_iter().map(|path| Detection {
+                candidate: Candidate::new(
+                    path,
+                    self.name(),
+                    format!("ignored by git in {}", repo.display()),
+                ),
+                context: RepoContext::InRepo,
+            }));
+        }
+        detections
     }
 }
 

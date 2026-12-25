@@ -1,15 +1,20 @@
 //! The gate every [`crate::model::Candidate`] must pass before `reclaim` will ever call it
-//! cleanable. Two independent checks, both must pass:
+//! cleanable. All of these must pass:
 //!
-//! 1. The path is confirmed git-ignored (not just "produced by a detector that assumed so").
-//! 2. No running process currently has the path open.
+//! 1. The path is confirmed git-ignored (not just "produced by a detector that assumed so"), in a
+//!    repository with no uncommitted changes.
+//! 2. It holds nothing that looks irreplaceable. "Ignored" is not the same as "disposable":
+//!    secrets and local databases are ignored too, precisely because they exist nowhere else.
+//! 3. No running process currently has the path open.
 //!
 //! A candidate that isn't inside any git repository at all (a plain cache directory like
-//! `~/.cache/uv`) skips check 1 by design: there is no repo to ask, and that category of
+//! `~/.cache/uv`) skips checks 1 and 2 by design: there is no repo to ask, and that category of
 //! candidate is always a pure cache by construction.
 
+use crate::activity::OpenFiles;
+use crate::git;
 use crate::model::{Candidate, SkipReason, Verdict};
-use crate::{activity, git};
+use std::path::{Path, PathBuf};
 
 /// Whether a candidate requires the git-ignore check, or is a plain cache path that was never
 /// inside a repository to begin with.
@@ -23,19 +28,26 @@ pub enum RepoContext {
 }
 
 /// Run the full safety pipeline on one candidate and return a verdict.
-pub fn assess(candidate: &Candidate, context: RepoContext) -> Verdict {
+pub fn assess(candidate: &Candidate, context: RepoContext, open_files: &OpenFiles) -> Verdict {
     if context == RepoContext::InRepo {
         if let Some(verdict) = assess_repo_membership(candidate) {
             return verdict;
         }
+        match find_precious(&candidate.path, PRECIOUS_DEPTH) {
+            Ok(None) => {}
+            Ok(Some(found)) => {
+                let shown = found.strip_prefix(&candidate.path).unwrap_or(&found);
+                return Verdict::Skip(SkipReason::Precious(shown.display().to_string()));
+            }
+            Err(err) => return Verdict::Skip(SkipReason::Inspection(err.to_string())),
+        }
     }
 
-    let active = activity::active_users(&candidate.path);
-    if let Some(user) = active.first() {
-        return Verdict::Skip(SkipReason::InUse(user.to_string()));
+    match open_files.user_of(&candidate.path) {
+        Ok(None) => Verdict::Safe,
+        Ok(Some(user)) => Verdict::Skip(SkipReason::InUse(user.to_string())),
+        Err(err) => Verdict::Skip(SkipReason::Inspection(err)),
     }
-
-    Verdict::Safe
 }
 
 fn assess_repo_membership(candidate: &Candidate) -> Option<Verdict> {
@@ -60,6 +72,63 @@ fn assess_repo_membership(candidate: &Candidate) -> Option<Verdict> {
         )))),
         Err(err) => Some(Verdict::Skip(SkipReason::Inspection(err))),
     }
+}
+
+/// How many levels of a candidate to check for irreplaceable files. Deliberately shallow: deep
+/// inside a `node_modules`, a `.pem` is some package's test fixture.
+const PRECIOUS_DEPTH: usize = 2;
+
+fn find_precious(dir: &Path, depth: usize) -> std::io::Result<Option<PathBuf>> {
+    let mut subdirectories = Vec::new();
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        if entry.file_type()?.is_dir() {
+            subdirectories.push(entry.path());
+        } else if is_precious_name(&entry.file_name().to_string_lossy()) {
+            return Ok(Some(entry.path()));
+        }
+    }
+    if depth > 1 {
+        for subdirectory in subdirectories {
+            if let Some(found) = find_precious(&subdirectory, depth - 1)? {
+                return Ok(Some(found));
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// Whether a file name looks like a credential, a database, local-only configuration, or original
+/// media such as a screen recording.
+fn is_precious_name(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    if name == ".env" || name.starts_with(".env.") {
+        return ![".example", ".sample", ".template"]
+            .iter()
+            .any(|suffix| name.ends_with(suffix));
+    }
+    if ["id_rsa", "id_ed25519", "id_ecdsa", "settings.local.json"].contains(&name.as_str()) {
+        return true;
+    }
+    let extension = name.rsplit_once('.').map(|(_, extension)| extension);
+    matches!(
+        extension,
+        Some(
+            "pem"
+                | "key"
+                | "p8"
+                | "p12"
+                | "pfx"
+                | "jks"
+                | "keystore"
+                | "sqlite"
+                | "sqlite3"
+                | "db"
+                | "tfstate"
+                | "mov"
+                | "psd"
+        )
+    )
 }
 
 #[cfg(test)]
@@ -118,8 +187,36 @@ mod tests {
         fs::create_dir_all(dir.path().join("target")).unwrap();
 
         let candidate = Candidate::new(dir.path().join("target"), "test", "build output");
-        let verdict = assess(&candidate, RepoContext::InRepo);
+        let verdict = assess(&candidate, RepoContext::InRepo, &OpenFiles::capture());
         assert!(matches!(verdict, Verdict::Safe));
+    }
+
+    #[test]
+    fn ignored_secrets_and_databases_are_never_safe() {
+        let dir = temp_dir("safety-precious");
+        init_repo(dir.path());
+        fs::write(dir.path().join(".gitignore"), "/*/\n").unwrap();
+        commit_all(dir.path());
+        for (file, precious) in [
+            ("secrets/prod.pem", true),
+            ("config/local/.env", true),
+            ("data/dev.sqlite3", true),
+            ("footage/raw/take-1.MOV", true),
+            ("node_modules/pkg/test/fixture.pem", false),
+            ("dist/.env.example", false),
+        ] {
+            let path = dir.path().join(file);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, "x").unwrap();
+            let top = dir.path().join(file.split('/').next().unwrap());
+            let candidate = Candidate::new(top, "test", "ignored");
+            let verdict = assess(&candidate, RepoContext::InRepo, &OpenFiles::capture());
+            assert_eq!(
+                matches!(verdict, Verdict::Skip(SkipReason::Precious(_))),
+                precious,
+                "{file}: {verdict:?}"
+            );
+        }
     }
 
     #[test]
@@ -129,7 +226,7 @@ mod tests {
         fs::create_dir_all(dir.path().join("src")).unwrap();
 
         let candidate = Candidate::new(dir.path().join("src"), "test", "not actually ignored");
-        let verdict = assess(&candidate, RepoContext::InRepo);
+        let verdict = assess(&candidate, RepoContext::InRepo, &OpenFiles::capture());
         assert!(matches!(verdict, Verdict::Skip(SkipReason::NotIgnored)));
     }
 
@@ -144,7 +241,7 @@ mod tests {
         fs::write(dir.path().join("WIP.md"), b"work in progress").unwrap();
 
         let candidate = Candidate::new(dir.path().join("target"), "test", "build output");
-        let verdict = assess(&candidate, RepoContext::InRepo);
+        let verdict = assess(&candidate, RepoContext::InRepo, &OpenFiles::capture());
         assert!(matches!(verdict, Verdict::Skip(SkipReason::NotClean(_))));
     }
 
@@ -156,7 +253,7 @@ mod tests {
         fs::create_dir_all(&cache).unwrap();
 
         let candidate = Candidate::new(cache, "test", "plain cache");
-        let verdict = assess(&candidate, RepoContext::NoRepo);
+        let verdict = assess(&candidate, RepoContext::NoRepo, &OpenFiles::capture());
         assert!(matches!(verdict, Verdict::Safe));
     }
 
@@ -178,7 +275,7 @@ mod tests {
             .expect("failed to spawn sleep");
 
         let candidate = Candidate::new(busy, "test", "build output");
-        let verdict = assess(&candidate, RepoContext::InRepo);
+        let verdict = assess(&candidate, RepoContext::InRepo, &OpenFiles::capture());
 
         let _ = child.kill();
         let _ = child.wait();

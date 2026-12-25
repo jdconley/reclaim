@@ -2,6 +2,16 @@
 
 use std::path::PathBuf;
 
+/// How a candidate has to be removed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Removal {
+    /// Delete the directory itself.
+    Directory,
+    /// Ask CoreSimulator to delete the device with this UDID. Deleting its directory directly
+    /// would leave a broken device registered with Xcode.
+    Simulator(String),
+}
+
 /// A directory a [`crate::detectors::Detector`] believes is disposable, before any safety
 /// check has run against it.
 #[derive(Debug, Clone)]
@@ -14,6 +24,7 @@ pub struct Candidate {
     /// Human-readable explanation of *why* this candidate is believed disposable, shown to the
     /// user so a deletion is never a surprise.
     pub reason: String,
+    pub removal: Removal,
 }
 
 impl Candidate {
@@ -22,6 +33,7 @@ impl Candidate {
             path,
             category,
             reason: reason.into(),
+            removal: Removal::Directory,
         }
     }
 }
@@ -36,6 +48,8 @@ pub enum SkipReason {
     NotIgnored,
     /// The containing repository has other uncommitted changes that touch this path.
     NotClean(String),
+    /// The path is ignored, but holds something that looks irreplaceable.
+    Precious(String),
     /// The path could not be inspected (permission denied, vanished mid-scan, etc).
     Inspection(String),
 }
@@ -46,6 +60,12 @@ impl std::fmt::Display for SkipReason {
             SkipReason::InUse(detail) => write!(f, "in use ({detail})"),
             SkipReason::NotIgnored => write!(f, "not declared disposable by the repo's .gitignore"),
             SkipReason::NotClean(detail) => write!(f, "repo has uncommitted changes ({detail})"),
+            SkipReason::Precious(detail) => {
+                write!(
+                    f,
+                    "may hold data that cannot be rebuilt (contains {detail})"
+                )
+            }
             SkipReason::Inspection(detail) => write!(f, "could not inspect ({detail})"),
         }
     }

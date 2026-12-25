@@ -4,12 +4,32 @@
 
 use crate::process::{self, DEFAULT_TIMEOUT};
 use std::collections::VecDeque;
+use std::ffi::OsString;
+use std::os::unix::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::Duration;
+
+/// A `git` command that runs in `dir` and only in `dir`.
+fn git(dir: &Path) -> Command {
+    let mut cmd = Command::new("git");
+    // Set when reclaim is started from a git hook or alias, these would silently redirect every
+    // query to that other repository.
+    for var in ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_PREFIX"] {
+        cmd.env_remove(var);
+    }
+    // LC_ALL: `git clean` output is parsed, and is translated in other locales.
+    // GIT_OPTIONAL_LOCKS: a read-only scan must not take a lock an agent's own git needs.
+    cmd.env("LC_ALL", "C")
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .arg("-C")
+        .arg(dir);
+    cmd
+}
 
 /// Walk upward from `path` to find the root of the git working tree that contains it, if any.
 ///
@@ -18,10 +38,8 @@ use std::time::Duration;
 /// repositories, and one pathological repo (a submodule stuck waiting on a credential prompt, a
 /// corrupt index) must never be able to hang the whole tool indefinitely.
 pub fn repo_root(path: &Path) -> Option<PathBuf> {
-    let mut cmd = Command::new("git");
-    cmd.arg("-C")
-        .arg(path)
-        .args(["rev-parse", "--show-toplevel"]);
+    let mut cmd = git(path);
+    cmd.args(["rev-parse", "--show-toplevel"]);
     let output = process::run_with_timeout(cmd, DEFAULT_TIMEOUT).ok()?;
     if !output.status.success() {
         return None;
@@ -35,8 +53,10 @@ pub fn repo_root(path: &Path) -> Option<PathBuf> {
     }
 }
 
-/// List every path under `repo_root` that `git clean -ndX` would remove: files and directories
-/// that are both ignored by the repository's own rules and not tracked. This is the general
+/// List every directory under `repo_root` that `git clean -ndX` would remove: those both ignored
+/// by the repository's own rules and holding nothing tracked. Individually ignored files are left
+/// out: they are rarely large, and are often things like `.env` that nothing can regenerate.
+/// Git itself leaves out any directory holding another repository or worktree. This is the general
 /// mechanism `reclaim` uses to find disposable output without hardcoding any directory name:
 /// whatever a repo's own `.gitignore` declares disposable, this reports.
 ///
@@ -44,8 +64,8 @@ pub fn repo_root(path: &Path) -> Option<PathBuf> {
 /// also sweep up merely-untracked files a user may not want touched. `-d` includes directories,
 /// and `-n` makes it a dry run: nothing is deleted by this call.
 pub fn list_ignored(repo_root: &Path) -> Result<Vec<PathBuf>, String> {
-    let mut cmd = Command::new("git");
-    cmd.arg("-C").arg(repo_root).args(["clean", "-ndX"]);
+    let mut cmd = git(repo_root);
+    cmd.args(["clean", "-ndX"]);
     let output = process::run_with_timeout(cmd, DEFAULT_TIMEOUT)
         .map_err(|err| format!("failed to run git clean: {err}"))?;
     if !output.status.success() {
@@ -53,26 +73,58 @@ pub fn list_ignored(repo_root: &Path) -> Result<Vec<PathBuf>, String> {
         return Err(format!("git clean -ndX failed: {}", stderr.trim()));
     }
 
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let mut paths = Vec::new();
-    for line in stdout.lines() {
-        // Each line looks like "Would remove path/to/thing" or "Would skip ...".
-        if let Some(rest) = line.strip_prefix("Would remove ") {
-            paths.push(repo_root.join(rest.trim_end_matches('/')));
+    Ok(output
+        .stdout
+        .split(|b| *b == b'\n')
+        .filter_map(|line| line.strip_prefix(b"Would remove "))
+        .map(unquote)
+        // Git marks directories, and only directories, with a trailing slash.
+        .filter_map(|path| Some(OsString::from_vec(path.strip_suffix(b"/")?.to_vec())))
+        .map(|path| repo_root.join(path))
+        .collect())
+}
+
+/// Undo git's C-style quoting of paths with special or non-ASCII characters, such as
+/// `"m\303\274nch/"`. Paths that need no quoting are printed as they are.
+fn unquote(path: &[u8]) -> Vec<u8> {
+    let Some(inner) = path
+        .strip_prefix(b"\"")
+        .and_then(|rest| rest.strip_suffix(b"\""))
+    else {
+        return path.to_vec();
+    };
+    let mut out = Vec::with_capacity(inner.len());
+    let mut bytes = inner.iter().copied();
+    while let Some(byte) = bytes.next() {
+        if byte != b'\\' {
+            out.push(byte);
+            continue;
         }
+        out.push(match bytes.next() {
+            Some(b'a') => 7,
+            Some(b'b') => 8,
+            Some(b't') => b'\t',
+            Some(b'n') => b'\n',
+            Some(b'v') => 11,
+            Some(b'f') => 12,
+            Some(b'r') => b'\r',
+            Some(first @ b'0'..=b'3') => {
+                // Always exactly three octal digits.
+                let mut digit = || bytes.next().unwrap_or(b'0').wrapping_sub(b'0') & 7;
+                (first - b'0') << 6 | digit() << 3 | digit()
+            }
+            Some(other) => other,
+            None => b'\\',
+        });
     }
-    Ok(paths)
+    out
 }
 
 /// Confirm that `path` really is ignored by the containing repo, as a final defense-in-depth
 /// check immediately before deletion (in addition to it having come from [`list_ignored`]).
 pub fn is_ignored(repo_root: &Path, path: &Path) -> bool {
-    let mut cmd = Command::new("git");
-    cmd.arg("-C")
-        .arg(repo_root)
-        .arg("check-ignore")
-        .arg("--quiet")
-        .arg(path);
+    let mut cmd = git(repo_root);
+    cmd.args(["check-ignore", "--quiet", "--"]).arg(path);
     process::run_with_timeout(cmd, DEFAULT_TIMEOUT)
         .map(|output| output.status.success())
         .unwrap_or(false)
@@ -84,8 +136,8 @@ pub fn is_ignored(repo_root: &Path, path: &Path) -> bool {
 /// default, so a non-empty result here means something *other* than the candidate itself is
 /// unexpectedly in a dirty state and the repo should be left alone out of caution.
 pub fn is_clean(repo_root: &Path) -> Result<bool, String> {
-    let mut cmd = Command::new("git");
-    cmd.arg("-C").arg(repo_root).args(["status", "--porcelain"]);
+    let mut cmd = git(repo_root);
+    cmd.args(["status", "--porcelain"]);
     let output = process::run_with_timeout(cmd, DEFAULT_TIMEOUT)
         .map_err(|err| format!("failed to run git status: {err}"))?;
     if !output.status.success() {
@@ -285,6 +337,28 @@ mod tests {
             fs::canonicalize(&ignored[0]).unwrap(),
             fs::canonicalize(dir.path().join("target")).unwrap()
         );
+    }
+
+    #[test]
+    fn list_ignored_handles_unusual_names_and_skips_files_and_nested_worktrees() {
+        let dir = temp_dir("git-unusual");
+        init_repo(dir.path());
+        fs::write(dir.path().join(".gitignore"), "/*/\n.env\n").unwrap();
+        fs::write(dir.path().join(".env"), "KEY=1").unwrap();
+        let names = ["m\u{fc}nch", "with space", "tab\there", "quo\"te"];
+        for name in names {
+            fs::create_dir(dir.path().join(name)).unwrap();
+            fs::write(dir.path().join(name).join("f"), "x").unwrap();
+        }
+        let nested = dir.path().join("agents/worktree");
+        fs::create_dir_all(&nested).unwrap();
+        init_repo(&nested);
+
+        let mut found = list_ignored(dir.path()).unwrap();
+        found.sort();
+        let mut expected: Vec<_> = names.iter().map(|n| dir.path().join(n)).collect();
+        expected.sort();
+        assert_eq!(found, expected);
     }
 
     #[test]

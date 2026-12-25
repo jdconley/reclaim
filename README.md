@@ -19,14 +19,19 @@ still quietly using one.
 declared disposable by the repository's own `.gitignore`, confirm the repository has no other
 uncommitted changes, confirm no running process has it open, and only then call it cleanable.
 
+**Read the list before you pass `--yes`.** "Ignored by git" usually means "can be rebuilt", but not
+always: people also ignore downloads, exported artwork, and other things that exist nowhere else.
+`reclaim` holds back folders with obvious signs of that (see [Safety model](#safety-model)), but it
+cannot recognize every case.
+
 ## What makes this different
 
 - **No hardcoded cache directory names.** The core detector (`gitignored`) never guesses based on
   a name like `target`, `node_modules`, or any particular repo's own convention. It asks `git`
   itself, via `git clean -ndX`, which paths a repository has already declared both ignored and
   untracked. Whatever a repo calls its disposable output, this finds it.
-- **Active-use aware.** Every candidate is checked with `lsof +D <path>` before it is ever shown
-  as cleanable. A directory that is git-ignored and clean can still be skipped because a dev
+- **Active-use aware.** Every candidate is checked against the files running processes have open
+  (via `lsof`) before it is ever shown as cleanable, and again right before it is deleted. A directory that is git-ignored and clean can still be skipped because a dev
   server or an agent session currently has it open.
 - **Applied where it matters most.** The `gitignored` detector runs across known AI-agent harness
   worktree roots (`~/.codex/worktrees`, `~/.t3/worktrees`, `~/.conductor`, `~/src`), since that is
@@ -39,13 +44,28 @@ uncommitted changes, confirm no running process has it open, and only then call 
 
 ## Install
 
+With [Homebrew](https://brew.sh), on macOS or Linux, with nothing to compile:
+
 ```sh
-git clone https://github.com/jdconley/reclaim.git
-cd reclaim
-cargo install --path .
+brew tap jdconley/reclaim https://github.com/jdconley/reclaim
+brew install jdconley/reclaim/reclaim
 ```
 
-Requires Rust 1.75+ (stable). No other dependencies, build-time or runtime.
+`brew upgrade reclaim` picks up new versions.
+
+Without Homebrew, download the archive for your machine from the
+[latest release](https://github.com/jdconley/reclaim/releases/latest) and put the `reclaim` binary
+inside it on your `PATH`. The binaries are not notarized by Apple, so macOS blocks one downloaded
+with a browser; Homebrew and `curl` downloads are not affected.
+
+From source, with Rust 1.78 or newer and no other dependencies:
+
+```sh
+cargo install --git https://github.com/jdconley/reclaim
+```
+
+`reclaim` runs `git` and `lsof`, which macOS already has once the Xcode Command Line Tools are
+installed. Without `lsof` it reports everything as skipped.
 
 ## Usage
 
@@ -61,47 +81,53 @@ reclaim scan --json          # machine-readable output for scripting
 `clean` is a dry run unless you pass `--yes`. Every run prints two sections: what it would
 reclaim (or did reclaim, with `--yes`), and what it skipped, with the exact reason — "in use by
 PID 1234 `node`", "not declared disposable by the repo's .gitignore", or "repo has uncommitted
-changes outside this ignored path". Nothing is ever silently dropped.
+changes outside this ignored path". `clean --yes` exits with an error if anything could not be
+deleted, and lists what and why.
 
-## Built-in categories (v0.1)
+## Built-in categories
 
 | Category | What it finds |
 |---|---|
-| `gitignored` | Any directory a repo's own `.gitignore` declares disposable, found across known AI-agent worktree roots |
-| `xcode` | Xcode DerivedData, iOS DeviceSupport symbol caches beyond the 5 most recently used, and Simulator devices Shutdown and untouched for 7+ days |
+| `gitignored` | Any directory a repo's own `.gitignore` declares disposable, found across known AI-agent worktree roots. Individually ignored files, such as `.env`, are never touched |
+| `xcode` | Xcode DerivedData, iOS DeviceSupport symbol caches beyond the 5 most recently used, and Simulator devices Shutdown and untouched for 7+ days (removed with `simctl delete`, along with the apps and data on them) |
 | `package-caches` | Global download/build caches for `uv`, `npm`, `pnpm`, `go`, and `act` |
 | `antigravity` | Antigravity's Electron/Chromium cache directories (its session data and extensions are left untouched) |
 
-Docker's reclaimable space (`docker system df`) is intentionally not yet a detector in v0.1; `docker system prune` remains the right tool for that until a safe, dependency-free way to parse its output is added.
+Docker's reclaimable space (`docker system df`) is intentionally not yet a detector; `docker system prune` remains the right tool for that until a safe, dependency-free way to parse its output is added.
 
 ## Safety model
 
-Every candidate a detector proposes passes through the same two-stage check before `reclaim`
-will call it cleanable:
+Every candidate a detector proposes has to pass these checks before `reclaim` will call it
+cleanable:
 
 1. **Git membership.** If the candidate lives inside a git repository, `reclaim` confirms with
    `git check-ignore` that the path really is ignored, and with `git status --porcelain` that the
    repository has no *other* uncommitted changes. A repository with unrelated dirty state is left
-   alone entirely, out of caution. Candidates outside any repository (plain tool caches) skip this
-   check by construction.
-2. **Active use.** `lsof +D <path>` must show no open file handle or process working directory
-   under the candidate.
+   alone entirely, out of caution. A directory that contains another repository or worktree is
+   never proposed.
+2. **Nothing irreplaceable in sight.** A git-ignored directory is left alone if its top two levels
+   hold a file that looks like a secret (`.env`, `*.pem`, `*.key`, ...), a database (`*.sqlite`,
+   `*.db`), Terraform state, or original media (`*.mov`, `*.psd`). This goes by file name only.
+3. **Active use.** No process may have the candidate, or anything in it, open. `lsof` only sees
+   other users' processes when run as root. If `lsof` fails, nothing is considered safe.
 
-Only candidates that clear both checks are ever deleted, and only with `clean --yes`.
+Candidates outside any repository (plain tool caches) skip the first two by construction.
+
+Only candidates that clear every check are ever deleted, and only with `clean --yes`, which runs
+the checks again immediately before each deletion.
 
 ## Performance notes
 
 The `gitignored` detector spawns one `git` subprocess per discovered repository (`git clean
 -ndX`, plus `check-ignore`/`status --porcelain` for any candidate it finds), parallelized across
 available CPU cores. Every subprocess call is bounded by a 20-second timeout (`src/process.rs`),
-so a single stuck repository (a credential prompt, a corrupt index, a network-mounted checkout)
-cannot hang the whole scan forever. On a `~/src` with only a handful of repos this is effectively
-instant. On a large, worktree-heavy home directory (dozens of AI-agent worktrees per monorepo,
-possibly hundreds of repos total under `~/.codex/worktrees`, `~/.t3/worktrees`, and `~/src`
-combined), real-world testing showed this category alone can take several minutes of wall-clock
-time, even fully parallelized, simply because of the sheer number of `git` invocations required.
-The other categories (`xcode`, `package-caches`, `antigravity`) check a small, fixed set of known
-paths and complete in well under a second regardless of scale.
+so a single stuck repository (a corrupt index, a network-mounted checkout) cannot hang the whole
+scan; a repository that times out is named in a warning. With a handful of repositories this is
+effectively instant. On a home directory with about 300 repositories and worktrees and 2,000
+candidates, a scan takes two to three minutes.
+
+Active use is checked against a single `lsof` snapshot, taken once per scan in about a second,
+rather than one `lsof +D` directory walk per candidate.
 
 ## Design notes
 
@@ -119,6 +145,12 @@ paths and complete in well under a second regardless of scale.
 - [`diskuse`](https://github.com/nmichlo/diskuse) is a nice reference for labeling common caches
   for *display*, but it is deliberately read-only; `reclaim`'s safety pipeline is what lets it
   go further and actually delete things.
+
+## Releasing
+
+Set the version in `Cargo.toml`, run `cargo build` to update `Cargo.lock`, commit, then push a
+matching tag such as `v0.2.0`. The [release workflow](.github/workflows/release.yml) builds the
+macOS and Linux binaries, publishes the GitHub release, and updates `Formula/reclaim.rb`.
 
 ## License
 

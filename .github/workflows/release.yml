@@ -1,0 +1,77 @@
+name: Release
+
+# Push a tag such as v0.2.0 to build the binaries, publish them as a GitHub release, and update
+# the Homebrew formula in this repository.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: build (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        include:
+          - { target: aarch64-apple-darwin, os: macos-latest }
+          - { target: x86_64-apple-darwin, os: macos-latest }
+          - { target: aarch64-unknown-linux-musl, os: ubuntu-24.04-arm }
+          - { target: x86_64-unknown-linux-musl, os: ubuntu-latest }
+    env:
+      # Oldest macOS the binaries run on, whatever the build machine has.
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check that the tag matches Cargo.toml
+        run: grep -qx "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
+
+      - name: Install Rust
+        run: rustup update stable && rustup default stable && rustup target add ${{ matrix.target }}
+
+      - name: Test
+        run: cargo test --locked
+
+      - name: Package
+        run: scripts/package.sh ${{ matrix.target }}
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.target }}
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Publish the GitHub release
+        run: |
+          (cd dist && sha256sum ./*.tar.gz > SHA256SUMS)
+          gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes dist/*
+
+      - name: Update the Homebrew formula
+        run: |
+          mkdir -p Formula
+          scripts/formula.sh "${GITHUB_REF_NAME#v}" > Formula/reclaim.rb
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Formula/reclaim.rb
+          git commit -m "Update Homebrew formula to $GITHUB_REF_NAME"
+          git push

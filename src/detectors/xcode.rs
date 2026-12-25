@@ -3,13 +3,14 @@
 //!
 //! The iOS DeviceSupport and CoreSimulator heuristics here ("keep the N most recently touched
 //! entries") are the same thresholds that were confirmed safe by hand, more than once, over the
-//! course of this project: iOS DeviceSupport symbol caches and simulator devices are both
-//! transparently re-downloaded or recreated by Xcode, so keeping only the handful still likely
-//! to be in use is enough.
+//! course of this project. iOS DeviceSupport symbol caches are transparently re-downloaded by
+//! Xcode. Simulator devices are not caches: deleting one also deletes the apps and data on it, and
+//! it has to be created again by hand, so the reason shown to the user says so.
 
 use super::{Detection, Detector};
 use crate::json;
-use crate::model::Candidate;
+use crate::model::{Candidate, Removal};
+use crate::process::{self, DEFAULT_TIMEOUT};
 use crate::safety::RepoContext;
 use std::path::Path;
 use std::process::Command;
@@ -89,10 +90,9 @@ fn device_support(home: &Path) -> Vec<Detection> {
 }
 
 fn stale_simulators(home: &Path) -> Vec<Detection> {
-    let Ok(output) = Command::new("xcrun")
-        .args(["simctl", "list", "devices", "-j"])
-        .output()
-    else {
+    let mut cmd = Command::new("xcrun");
+    cmd.args(["simctl", "list", "devices", "-j"]);
+    let Ok(output) = process::run_with_timeout(cmd, DEFAULT_TIMEOUT) else {
         return Vec::new();
     };
     if !output.status.success() {
@@ -141,14 +141,16 @@ fn stale_simulators(home: &Path) -> Vec<Detection> {
             }
             let name = device.get("name").and_then(|v| v.as_str()).unwrap_or(udid);
             let days = age.as_secs() / (24 * 60 * 60);
-            detections.push(Detection {
-                candidate: Candidate::new(
-                    device_dir,
-                    "xcode",
-                    format!(
-                        "Simulator \"{name}\" has been Shutdown and untouched for {days} days; Xcode recreates simulators from its installed runtimes on demand"
-                    ),
+            let mut candidate = Candidate::new(
+                device_dir,
+                "xcode",
+                format!(
+                    "Simulator \"{name}\", Shutdown and untouched for {days} days; removes the device along with its installed apps and their data"
                 ),
+            );
+            candidate.removal = Removal::Simulator(udid.to_string());
+            detections.push(Detection {
+                candidate,
                 context: RepoContext::NoRepo,
             });
         }

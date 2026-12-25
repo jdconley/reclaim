@@ -10,6 +10,7 @@
 
 use std::io::{self, Read};
 use std::process::{Child, Command, ExitStatus, Stdio};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 /// How often to poll a child process for completion while waiting for it to exit or time out.
@@ -30,29 +31,27 @@ pub struct Output {
 
 /// Run `command`, capturing stdout/stderr, and kill it if it has not exited within `timeout`.
 ///
-/// Reads of stdout/stderr happen only after the child has exited, which is simpler than
-/// streaming output as it arrives and is sufficient here: every command this crate runs (`git
-/// clean -ndX`, `git status --porcelain`, `lsof +D`) produces at most a few hundred lines of
-/// text, well under typical OS pipe buffer sizes, so the child cannot block on a full pipe
-/// before `reclaim` gets a chance to read it.
+/// Both pipes are drained on their own threads while the child runs. Reading only after exit would
+/// deadlock any command that prints more than a pipe buffer (as little as 16 KB on macOS): the
+/// child blocks writing, never exits, and is then killed as if it had hung.
 pub fn run_with_timeout(mut command: Command, timeout: Duration) -> io::Result<Output> {
+    command.stdin(Stdio::null());
     command.stdout(Stdio::piped());
     command.stderr(Stdio::piped());
     let mut child = command.spawn()?;
+    let stdout = read_in_background(child.stdout.take());
+    let stderr = read_in_background(child.stderr.take());
 
     match wait_with_timeout(&mut child, timeout) {
-        Some(status) => {
-            let stdout = read_all(child.stdout.take());
-            let stderr = read_all(child.stderr.take());
-            Ok(Output {
-                status,
-                stdout,
-                stderr,
-            })
-        }
+        Some(status) => Ok(Output {
+            status,
+            stdout: finish_reading(stdout)?,
+            stderr: finish_reading(stderr)?,
+        }),
         None => {
             // Timed out: make a best effort to clean up the child, but the timeout itself is
-            // what matters to the caller, not whether the kill or reap succeeded.
+            // what matters to the caller, not whether the kill or reap succeeded. The reader
+            // threads are left to end by themselves, since a grandchild may still hold the pipe.
             let _ = child.kill();
             let _ = child.wait();
             Err(io::Error::new(
@@ -76,12 +75,24 @@ fn wait_with_timeout(child: &mut Child, timeout: Duration) -> Option<ExitStatus>
     }
 }
 
-fn read_all(pipe: Option<impl Read>) -> Vec<u8> {
-    let mut buf = Vec::new();
-    if let Some(mut pipe) = pipe {
-        let _ = pipe.read_to_end(&mut buf);
-    }
-    buf
+type Reader = JoinHandle<io::Result<Vec<u8>>>;
+
+fn read_in_background(pipe: Option<impl Read + Send + 'static>) -> Reader {
+    std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut pipe) = pipe {
+            pipe.read_to_end(&mut buf)?;
+        }
+        Ok(buf)
+    })
+}
+
+/// A failed read is an error, never a short result: truncated output could hide an active process
+/// or an uncommitted change.
+fn finish_reading(reader: Reader) -> io::Result<Vec<u8>> {
+    reader
+        .join()
+        .unwrap_or_else(|_| Err(io::Error::other("output reader panicked")))
 }
 
 #[cfg(test)]
@@ -104,6 +115,18 @@ mod tests {
         let output = run_with_timeout(cmd, Duration::from_secs(5)).unwrap();
         assert!(!output.status.success());
         assert_eq!(String::from_utf8_lossy(&output.stderr).trim(), "oops");
+    }
+
+    #[test]
+    fn captures_output_larger_than_a_pipe_buffer() {
+        let mut cmd = Command::new("sh");
+        cmd.args([
+            "-c",
+            "head -c 1000000 /dev/zero; head -c 1000000 /dev/zero >&2",
+        ]);
+        let output = run_with_timeout(cmd, Duration::from_secs(10)).unwrap();
+        assert_eq!(output.stdout.len(), 1_000_000);
+        assert_eq!(output.stderr.len(), 1_000_000);
     }
 
     #[test]
