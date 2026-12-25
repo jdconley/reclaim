@@ -1,0 +1,28 @@
+#!/bin/sh
+# Run the copy of reclaim that comes with this skill, using the build for this machine.
+# The builds in ../bin are the ones published at https://github.com/jdconley/reclaim/releases.
+set -eu
+bin=$(cd "$(dirname "$0")/../bin" && pwd)
+
+case "$(uname -s)-$(uname -m)" in
+  Darwin-arm64) build=macos-apple-silicon ;;
+  Darwin-x86_64) build=macos-intel ;;
+  Linux-aarch64 | Linux-arm64) build=linux-arm64 ;;
+  Linux-x86_64) build=linux-x86_64 ;;
+  *)
+    echo "reclaim has no build for $(uname -s) $(uname -m). It runs on macOS and Linux." >&2
+    exit 1
+    ;;
+esac
+
+# Some installers drop the permission to run a file. Restore it, or run a copy where that fails.
+run=$bin/reclaim-$build
+if [ ! -x "$run" ] && ! chmod +x "$run" 2>/dev/null; then
+  copy=$(mktemp -d)
+  trap 'rm -rf "$copy"' EXIT
+  cp "$run" "$copy/reclaim"
+  chmod +x "$copy/reclaim"
+  "$copy/reclaim" "$@"
+  exit
+fi
+exec "$run" "$@"

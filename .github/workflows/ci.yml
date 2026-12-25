@@ -32,6 +32,9 @@ jobs:
       - name: Test
         run: cargo test
 
+      - name: Run the copy bundled with the agent skill
+        run: sh skills/reclaim/scripts/reclaim scan --only .
+
       - name: Confirm no external dependencies
         shell: bash
         run: |

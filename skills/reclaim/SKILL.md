@@ -2,7 +2,7 @@
 name: reclaim
 description: Find and safely free disk space used by developer tools, using the reclaim CLI. Covers build output and dependencies that git ignores (node_modules, target, dist, .next) across repos and AI agent worktrees, Xcode DerivedData and old simulators, and npm, pnpm, uv and Go caches. Use when a disk is full or nearly full, a command fails with "No space left on device", or someone asks what is using space, to clean up worktrees or caches, or to free up storage on a development machine.
 license: MIT
-compatibility: macOS or Linux, with a shell on the user's own machine. Needs git, lsof and reclaim 0.4.0 or newer.
+compatibility: macOS or Linux, with a shell on the user's own machine. Needs git and lsof. The reclaim program is included.
 ---
 
 # reclaim
@@ -10,29 +10,27 @@ compatibility: macOS or Linux, with a shell on the user's own machine. Needs git
 `reclaim` lists folders that can be rebuilt, checks that nothing is using them, and deletes the ones
 the user chooses. Scanning deletes nothing. Deleting is permanent: nothing goes to the Trash.
 
-## 1. Check that it is installed
+## 1. Run the included program
+
+This skill comes with `reclaim`, so there is nothing to install. Run `scripts/reclaim`, in the same
+folder as this file, by its full path. The commands below call it `$RECLAIM`. Set that in every
+command, since your shell may not remember it from the last one:
 
 ```sh
-reclaim --version
+RECLAIM="/full/path/to/this/skill/scripts/reclaim"
+sh "$RECLAIM" --version
 ```
 
-If it is missing or older than 0.4.0, ask before installing or upgrading:
+Use it even if `reclaim` is also installed: that one may be older and lack options used here.
 
-```sh
-brew tap jdconley/reclaim https://github.com/jdconley/reclaim
-brew install jdconley/reclaim/reclaim   # or: brew upgrade reclaim
-```
-
-Without Homebrew, see <https://github.com/jdconley/reclaim#install>.
-
-If you have no shell on the user's own machine (a cloud sandbox, a web chat), say so and give them
-the commands to run. Scanning your sandbox tells them nothing.
+If you have no shell on the user's own machine (a cloud sandbox, a web chat), say so and point them
+to <https://github.com/jdconley/reclaim#install>. Scanning your sandbox tells them nothing.
 
 ## 2. Scan
 
 ```sh
 scan=$(mktemp -t reclaim.XXXXXX) && echo "$scan"
-reclaim scan --json > "$scan"
+sh "$RECLAIM" scan --json > "$scan"
 ```
 
 - With hundreds of repos this takes two to three minutes and prints nothing until it ends. Run it in
@@ -40,7 +38,7 @@ reclaim scan --json > "$scan"
 - Do not print the file. It can hold thousands of items.
 - Warnings on stderr name repos that could not be read. The rest of the scan is still good.
 - To narrow it, add `--only <DIR>` for one project, or `--category package-caches --category xcode`
-  for a quick look that skips the repos. `reclaim categories` lists them all.
+  for a quick look that skips the repos. `sh "$RECLAIM" categories` lists them all.
 
 Read the totals, then the biggest items (use the path printed above):
 
@@ -68,7 +66,7 @@ that simulator.
 Pass every chosen path with its own `--only`:
 
 ```sh
-reclaim clean --yes --json --only "/path/one" --only "/path/two"
+sh "$RECLAIM" clean --yes --json --only "/path/one" --only "/path/two"
 ```
 
 `--only` also accepts a folder above several items, such as a whole project, if the user chose

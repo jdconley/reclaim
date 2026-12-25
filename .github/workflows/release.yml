@@ -1,7 +1,7 @@
 name: Release
 
 # Push a tag such as v0.2.0 to build the binaries, publish them as a GitHub release, and update
-# the Homebrew formula in this repository.
+# the Homebrew formula and the binaries in the agent skill, both in this repository.
 on:
   push:
     tags: ["v*"]
@@ -68,12 +68,14 @@ jobs:
           (cd dist && sha256sum ./*.tar.gz > SHA256SUMS)
           gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes dist/*
 
-      - name: Update the Homebrew formula
+      - name: Update the Homebrew formula and the skill
         run: |
           mkdir -p Formula
           scripts/formula.sh "${GITHUB_REF_NAME#v}" > Formula/reclaim.rb
+          scripts/bundle.sh
+          sh skills/reclaim/scripts/reclaim --version | grep -qx "reclaim ${GITHUB_REF_NAME#v}"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add Formula/reclaim.rb
-          git commit -m "Update Homebrew formula to $GITHUB_REF_NAME"
+          git add Formula/reclaim.rb skills/reclaim/bin
+          git commit -m "Update Homebrew formula and skill to $GITHUB_REF_NAME"
           git push

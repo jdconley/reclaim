@@ -94,10 +94,18 @@ brew install jdconley/reclaim/reclaim
 
 `brew upgrade reclaim` picks up new versions.
 
-**Without Homebrew**, download the archive for your machine from the
-[latest release](https://github.com/jdconley/reclaim/releases/latest) and put the `reclaim` binary
-inside it on your `PATH`. The binaries are not notarized by Apple, so macOS blocks one downloaded
-with a browser; Homebrew and `curl` downloads are not affected.
+**Without Homebrew**, download the build for your machine and put the `reclaim` binary inside it on
+your `PATH`:
+
+| Machine | Download |
+|---|---|
+| Mac with Apple silicon (M1 or newer) | [reclaim-aarch64-apple-darwin.tar.gz](https://github.com/jdconley/reclaim/releases/latest/download/reclaim-aarch64-apple-darwin.tar.gz) |
+| Mac with an Intel processor | [reclaim-x86_64-apple-darwin.tar.gz](https://github.com/jdconley/reclaim/releases/latest/download/reclaim-x86_64-apple-darwin.tar.gz) |
+| Linux on Intel or AMD | [reclaim-x86_64-unknown-linux-musl.tar.gz](https://github.com/jdconley/reclaim/releases/latest/download/reclaim-x86_64-unknown-linux-musl.tar.gz) |
+| Linux on ARM | [reclaim-aarch64-unknown-linux-musl.tar.gz](https://github.com/jdconley/reclaim/releases/latest/download/reclaim-aarch64-unknown-linux-musl.tar.gz) |
+
+The Mac builds run on macOS 11 or newer. They are not notarized by Apple, so macOS blocks one
+downloaded with a browser; Homebrew and `curl` downloads are not affected.
 
 **From source**, with Rust 1.78 or newer and no other dependencies:
 
@@ -111,8 +119,8 @@ installed. Without `lsof` it reports everything as skipped.
 ## Set up your agent
 
 The [`reclaim` skill](skills/reclaim/SKILL.md) teaches an agent to scan, show you what is worth
-deleting, and delete only what you picked. Install `reclaim` itself as above, or let the agent offer
-to. Then ask:
+deleting, and delete only what you picked. `reclaim` comes with it, for Macs with Apple silicon or
+Intel and for Linux, so there is nothing else to install. Add it to your agent, then ask:
 
 > My disk is full. What can I delete?
 
@@ -291,9 +299,11 @@ rather than one `lsof +D` directory walk per candidate.
 <details>
 <summary><b>Releasing</b></summary>
 
-Set the version in `Cargo.toml` and `plugin.json`, run `cargo build` to update `Cargo.lock`, commit, then push a
-matching tag such as `v0.2.0`. The [release workflow](.github/workflows/release.yml) builds the
-macOS and Linux binaries, publishes the GitHub release, and updates `Formula/reclaim.rb`.
+Set the version in `Cargo.toml` and `plugin.json`, run `cargo build` to update `Cargo.lock`, commit,
+then push a matching tag such as `v0.2.0`. The [release workflow](.github/workflows/release.yml)
+builds the macOS and Linux binaries, publishes the GitHub release, and updates `Formula/reclaim.rb`
+and the binaries in `skills/reclaim/bin`. Until it finishes, the skill still has the previous
+binaries, so do not let `SKILL.md` use a new option before the release that adds it.
 
 </details>
 
