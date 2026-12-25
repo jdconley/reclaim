@@ -54,7 +54,7 @@ Items are sorted largest first. Dividing by 1073741824 gives the same GB that `r
 
 ## 3. Let the user choose
 
-Show the total and the biggest items, grouped by project when there are many, and ask which to
+Show the total, as "up to" on a Mac, and the biggest items, grouped by project when there are many, and ask which to
 delete.
 
 `"safe": true` means git ignores the folder, its repo has no uncommitted changes, and no process has
@@ -81,7 +81,7 @@ user never saw. Do that only if they asked for exactly that. `--exclude <DIR>` p
 
 From the JSON: `bytes_freed`, anything in `delete_errors`, and chosen items with `"deleted": false`
 along with their `skip_detail`. The exit code is 0 only if every deletion worked. Files that
-macOS cloned share their space invisibly, so the disk may gain less than `bytes_freed`: compare
+macOS cloned, as pnpm does, share their space invisibly, so the disk may gain less than `bytes_freed`: compare
 `df -k ~` before and after, and report the real change if it differs.
 
 ## Do not work around a refusal

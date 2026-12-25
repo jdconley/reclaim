@@ -156,13 +156,14 @@ the checks again immediately before each deletion.
 A size is the disk space that deleting the folder would free, not the length of its files. A file
 that is hard-linked from somewhere else, as pnpm does with its store, counts for nothing, because
 the other link keeps the data. One case cannot be detected: files cloned on APFS, macOS's file
-system, share their data invisibly, so a folder full of clones frees less than it says.
+system, share their data invisibly, so a folder full of clones frees less than it says. pnpm
+does this to every `node_modules`, so on a Mac read the total as "up to".
 
 ## Performance notes
 
 The `gitignored` detector spawns one `git` subprocess per discovered repository (`git clean
 -ndX`, plus `check-ignore`/`status --porcelain` for any candidate it finds), parallelized across
-available CPU cores. Every subprocess call is bounded by a 20-second timeout (`src/process.rs`),
+available CPU cores. Every subprocess call is bounded by a timeout of 20 seconds, or 90 for `git clean`,
 so a single stuck repository (a corrupt index, a network-mounted checkout) cannot hang the whole
 scan; a repository that times out is named in a warning. With a handful of repositories this is
 effectively instant. On a home directory with about 300 repositories and worktrees and 2,000

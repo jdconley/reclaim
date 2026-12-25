@@ -249,7 +249,17 @@ impl Scene {
         self.draw_number(&mut canvas, &number, MONSTER_WIDTH + 3, 1);
         let mut facts = vec![(Style::Bold, label.to_string()), (Style::Dim, detail)];
         facts.extend(floppies(bytes));
-        self.beside(&canvas, &facts, width)
+        // What does not fit beside the number goes below it.
+        let room = width.saturating_sub(2 + canvas.width + 3);
+        let fits = facts.iter().take_while(|(_, text)| text.len() <= room);
+        let below = facts.split_off(fits.count());
+        let mut lines = self.beside(&canvas, &facts, width);
+        lines.extend(below.iter().map(|(style, text)| {
+            let mut line = Line::new(width, self.color);
+            line.push(*style, &format!("  {text}"));
+            line.finish()
+        }));
+        lines
     }
 
     fn number(&self, stage: Stage) -> String {
@@ -709,6 +719,17 @@ mod tests {
                 assert!(text.contains(expected), "{stage:?}: {expected}");
             }
             assert!(text.contains("slow one, 12s"));
+        }
+    }
+
+    #[test]
+    fn the_closing_picture_says_everything_at_any_width() {
+        for columns in [57, 64, 80, 120] {
+            let lines = Scene::new().finale(false, 2229, 318 << 30, Duration::ZERO, columns);
+            let text: String = lines.iter().map(|line| visible(line)).collect();
+            for expected in ["ready to reclaim", "2,229 folders in", "floppy disks"] {
+                assert!(text.contains(expected), "{columns}: {text}");
+            }
         }
     }
 

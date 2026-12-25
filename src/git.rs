@@ -16,6 +16,10 @@ use std::sync::{Condvar, Mutex};
 use std::thread;
 use std::time::Duration;
 
+/// For [`list_ignored`], which reads the whole working tree. On a busy machine that takes a large
+/// repository far longer than any other query, and giving up leaves the repository out.
+const LIST_TIMEOUT: Duration = Duration::from_secs(90);
+
 /// A `git` command that runs in `dir` and only in `dir`.
 fn git(dir: &Path) -> Command {
     let mut cmd = Command::new("git");
@@ -69,7 +73,7 @@ pub fn repo_root(path: &Path) -> Option<PathBuf> {
 pub fn list_ignored(repo_root: &Path) -> Result<Vec<PathBuf>, String> {
     let mut cmd = git(repo_root);
     cmd.args(["clean", "-ndX"]);
-    let output = process::run_with_timeout(cmd, DEFAULT_TIMEOUT)
+    let output = process::run_with_timeout(cmd, LIST_TIMEOUT)
         .map_err(|err| format!("failed to run git clean: {err}"))?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);

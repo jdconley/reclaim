@@ -438,6 +438,11 @@ fn print_table(
         }
         let total: u64 = listed.iter().filter_map(|f| f.bytes).sum();
         outln!("\nTotal: {}", format::bytes(total));
+        if cfg!(target_os = "macos") {
+            outln!(
+                "The disk may gain less: files that macOS cloned, as pnpm does, share their space."
+            );
+        }
     }
 
     if !skipped.is_empty() {
