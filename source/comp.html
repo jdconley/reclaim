@@ -1,0 +1,104 @@
+<!doctype html><meta charset=utf8><body style="margin:0;background:#000"><canvas id=c width=1080 height=1350></canvas>
+<script src=data.js></script><script>
+const W=1080,H=1350,FPS=30,BAR=60/140*4,DUR=22*BAR;
+const cv=document.getElementById('c'),g=cv.getContext('2d');g.imageSmoothingEnabled=false;
+const FONT={' ':'','!':'5F','"':'070007','$':'242A7F2A12','%':'2313086462',"'":'0807','(':'1C2241',')':'41221C','+':'08083E0808',',':'807030','-':'0808080808','.':'6060','/':'2010080402',
+0:'3E5149453E',1:'427F40',2:'7249494946',3:'2141494D33',4:'1814127F10',5:'2745454539',6:'3C4A494931',7:'4121110907',8:'3649494936',9:'464949291E',':':'14','?':'0201590906',
+A:'7C1211127C',B:'7F49494936',C:'3E41414122',D:'7F4141413E',E:'7F49494941',F:'7F09090901',G:'3E41415173',H:'7F0808087F',I:'417F41',J:'2040413F01',K:'7F08142241',L:'7F40404040',M:'7F021C027F',N:'7F0408107F',O:'3E4141413E',P:'7F09090906',Q:'3E4151215E',R:'7F09192946',S:'2649494932',T:'03017F0103',U:'3F4040403F',V:'1F2040201F',W:'3F4038403F',X:'6314081463',Y:'0304780403',Z:'6159494D43',
+a:'2054547840',b:'7F28444438',c:'3844444428',d:'384444287F',e:'3854545418',f:'087E0902',g:'18A4A49C78',h:'7F08040478',i:'447D40',j:'2040403D',k:'7F102844',l:'417F40',m:'7C04780478',n:'7C08040478',o:'3844444438',p:'FC18242418',q:'18242418FC',r:'7C08040408',s:'4854545424',t:'04043F4424',u:'3C4040207C',v:'1C2040201C',w:'3C4030403C',x:'4428102844',y:'4C9090907C',z:'4464544C44'};
+const cols=c=>(FONT[c]??'').match(/../g)?.map(h=>parseInt(h,16))??[0,0,0];
+const pw=s=>[...s].reduce((a,c)=>a+cols(c).length+1,-1);
+function px(s,x,y,k,col,o={}){ if(o.center)x-=pw(s)*k/2; x=Math.round(x);y=Math.round(y); let i=0;
+  for(const c of s){const cs=cols(c);cs.forEach((b,cx)=>{for(let r=0;r<8;r++)if(b>>r&1){if(o.shadow){g.fillStyle=o.shadow;g.fillRect(x+cx*k+k*.6,y+r*k+k*.6,k,k)}}});
+    x+=(cs.length+1)*k} x=Math.round(o.center?o.cx-pw(s)*k/2:o.x0);
+  for(const c of s){const cs=cols(c);g.fillStyle=typeof col=='function'?col(i):col;cs.forEach((b,cx)=>{for(let r=0;r<8;r++)if(b>>r&1)g.fillRect(x+cx*k,y+r*k,k+.5,k+.5)});x+=(cs.length+1)*k;i++}}
+const title=(s,y,k,col='#fff',a=1)=>{g.save();g.globalAlpha=a;px(s,W/2,y,k,col,{center:1,cx:W/2,shadow:'#000'});g.restore()};
+const cl=(x,a=0,b=1)=>Math.min(b,Math.max(a,x)), P=(t,a,b)=>cl((t-a)/(b-a)), out=x=>1-(1-x)**3, inn=x=>x**3, back=x=>1+2.7*(x-1)**3+1.7*(x-1)**2;
+const rnd=n=>{n=Math.imul(n^n>>>16,0x45d9f3b);n=Math.imul(n^n>>>16,0x45d9f3b);return((n^n>>>16)>>>0)/2**32};
+const OPEN=["..GGGGGG..",".GGGGWWWG.","GGGGGWKKGG","GGGGGGGGGG","GGGWRWRWRW","GGGRRRRRRR",".GGGGGGGG.","..F....F.."],SHUT=["..GGGGGG..",".GGGGWWWG.","GGGGGWKKGG","GGGGGGGGGG","GGGGGGGGGG","GGGDDDDDDD",".GGGGGGGG.","...F..F..."];
+const COL={G:'#5fd75f',D:'#005f00',W:'#fff',K:'#000',R:'#870000',F:'#ffaf00'};
+const mon=(x,y,k,open)=>{(open?OPEN:SHUT).forEach((r,j)=>[...r].forEach((c,i)=>{if(COL[c]){g.fillStyle=COL[c];g.fillRect(Math.round(x+i*k),Math.round(y+j*k),k+.5,k+.5)}}))};
+const JUNK=['#ff5f5f','#ffaf00','#5fafff','#d75fd7','#ffd75f','#5fd7af'];
+const NAMES=['node_modules','target','.next','dist','DerivedData','.venv','build','.turbo','node_modules','target','.cache','coverage'];
+
+// ---- 1: the heap
+const FLOOR=1254, U=54, blocks=(()=>{const sky=Array(20).fill(0),b=[];for(let i=0;i<50;i++){const name=NAMES[Math.floor(rnd(i*7+1)*NAMES.length)],w=Math.max(3,Math.ceil((name.length*19+34)/U)),h=rnd(i*3+5)>.75?2:1;
+  let best=0,bs=99;for(let k=0;k<5;k++){const x=Math.floor(rnd(i*31+k*7)*(20-w+1)),s=Math.max(...sky.slice(x,x+w));if(s<bs){bs=s;best=x}}
+  for(let x=best;x<best+w;x++)sky[x]=bs+h; b.push({name,x:best*U,w:w*U,h:h*U,y:FLOOR-(bs+h)*U,c:JUNK[Math.floor(rnd(i*13+2)*6)],t:-1.5+i*.085})}return b})();
+function block(b,y){g.fillStyle=b.c;g.fillRect(b.x+2,y+2,b.w-4,b.h-4);g.fillStyle='rgba(255,255,255,.28)';g.fillRect(b.x+2,y+2,b.w-4,6);g.fillStyle='rgba(0,0,0,.28)';g.fillRect(b.x+2,y+b.h-8,b.w-4,6);
+  g.fillStyle='#101216';g.font='bold 28px Menlo';g.textAlign='center';g.textBaseline='middle';g.fillText(b.name,b.x+b.w/2,y+b.h/2+1)}
+const EAT=2*BAR, EATEN=EAT+3.2;
+function heap(t){
+  const mx=-820+(W+860)*P(t,EAT-.45,EATEN), mouth=mx+80*6;
+  for(const b of blocks){const p=P(t,b.t,b.t+.42);if(p<=0||b.x+b.w*.5<mouth)continue;block(b,b.y-(1-p*p)*1200)}
+  if(t>EAT-.45&&t<EATEN+.2){
+    for(let i=0;i<30;i++){const a=(t*1.7+rnd(i))%1;g.fillStyle=JUNK[i%6];const s=14+rnd(i+9)*22;g.fillRect(mx+560-a*(420+rnd(i+3)*420),FLOOR-420-Math.sin(a*3.1)*(330+rnd(i+5)*330),s,s)}
+    mon(mx,FLOOR-640,80,Math.floor(t*9)%2==0)}
+}
+// ---- terminal window
+const CW=15.4,CH=30.8,TX=26,TW=W-52;
+function win(y,h,name){g.fillStyle='#000';g.fillRect(TX+10,y+12,TW,h);g.fillStyle='#16181d';g.fillRect(TX,y,TW,h);g.strokeStyle='#3a3f4a';g.lineWidth=4;g.strokeRect(TX+2,y+2,TW-4,h-4);g.fillStyle='#23262e';g.fillRect(TX+4,y+4,TW-8,44);
+  ['#ff5f5f','#ffaf00','#5fd75f'].forEach((c,i)=>{g.fillStyle=c;g.fillRect(TX+20+i*28,y+18,16,16)});g.fillStyle='#8a92a3';g.font='22px Menlo';g.textAlign='center';g.textBaseline='middle';g.fillText(name,W/2,y+27)}
+function grid(lines,x,y,cw=CW,ch=CH){g.textAlign='left';g.textBaseline='alphabetic';lines.forEach((l,r)=>l.forEach(([c,f,b,d,w],i)=>{const X=x+i*cw,Y=y+r*ch;const F=f||'#e8eaf0';
+  if('▀▄█'.includes(c)){if(c=='▀'){if(b){g.fillStyle=b;g.fillRect(X,Y+ch/2,cw+.6,ch/2+.6)}g.fillStyle=F;g.fillRect(X,Y,cw+.6,ch/2+.6)}else if(c=='▄'){g.fillStyle=F;g.fillRect(X,Y+ch/2,cw+.6,ch/2+.6)}else{g.fillStyle=F;g.fillRect(X,Y,cw+.6,ch+.6)}return}
+  if(c==' ')return;g.fillStyle=d?'#8a92a3':F;g.font=(w?'bold ':'')+(cw*1.655)+'px Menlo';g.fillText(c,X,Y+ch*.76)}))}
+const typed=(s,t,a,cps)=>s.slice(0,Math.max(0,Math.floor((t-a)*cps)));
+function mono(s,x,y,size,col,bold,max){g.font=(bold?'bold ':'')+size+'px Menlo';g.fillStyle=col;g.textAlign='left';g.textBaseline='alphabetic';if(!max){g.fillText(s,x,y);return 1}
+  let n=0,l='';for(const w of s.split(' ')){if(l&&(l+' '+w).length*size*.602>max){g.fillText(l,x,y+n*size*1.4);n++;l=w}else l=l?l+' '+w:w}g.fillText(l,x,y+n*size*1.4);return n+1}
+// ---- 2: the real scan
+const T0=4*BAR,S0=5*BAR,S1=11*BAR,S2=12*BAR;
+const CAPS=[[0,'Finds every repo','and agent worktree'],[1.6,'Asks git what is','safe to throw away'],[4.6,'Skips anything in use','or uncommitted'],[6.8,'Then weighs the junk','']];
+function scan(t){const yy=490+(1-out(P(t,T0,T0+.4)))*900+inn(P(t,S2-.25,S2))*1000, h=52+13*CH+76;
+  win(yy,h,'reclaim'); const X=TX+16,Y=yy+64;
+  if(t<S0){mono('$ ',X+8,Y+34,34,'#5fd75f',1);const s=typed('reclaim scan',t,T0+.45,14);mono(s,X+52,Y+34,34,'#fff',1);if(Math.floor(t*3)%2==0){g.fillStyle='#fff';g.fillRect(X+54+s.length*20.5,Y+8,18,34)}
+    title('Meet reclaim.',190,12,'#5fd75f',P(t,T0+.1,T0+.3));title('One command.',325,7,'#fff',P(t,T0+.5,T0+.7));return}
+  if(t<S1){const f=SCAN[cl(Math.floor((t-S0)*12.5),0,SCAN.length-1)];grid(f.g,X,Y-10);
+    const c=CAPS.findLast(c=>t-S0>=c[0]),a=out(P(t-S0,c[0],c[0]+.2));title(c[1],200-(1-a)*30,7.5,'#fff',a);if(c[2])title(c[2],295-(1-a)*30,7.5,'#5fd75f',a);
+    {const n='Real scan of a real Mac. Sped up, folder names changed.';mono(n,W/2-n.length*24*.301,yy+h+52,24,'#8a92a3')}}
+  else{const z=back(P(t,S1,S1+.35)),flash=1-P(t,S1,S1+.25);g.save();g.translate(W/2,Y+190);g.scale(.8+.2*z,.8+.2*z);g.translate(-W/2,-(Y+190));grid(FINAL.slice(0,4),X+22,Y+70,17,34);
+    [4,5,6].forEach((i,k)=>{const s=FINAL[i].map(c=>c[0]).join('').trim();g.globalAlpha=P(t,S1+.3+k*.15,S1+.4+k*.15);mono(s,W/2-s.length*30*.301,Y+280+k*48,30,k?'#aab2c3':'#fff',!k)});g.globalAlpha=1;g.restore();
+    if(flash>0){g.fillStyle=`rgba(255,255,255,${flash*.5})`;g.fillRect(TX,yy,TW,h)}
+    title('Up to 322 GB.',190,11,'#5fd75f',P(t,S1,S1+.1));title('On one Mac.',320,8,'#fff',P(t,S1+.5,S1+.6))}
+}
+// ---- 3: the agent
+const A0=S2,A1=19*BAR;
+const ROWS=[['dark-mode','4.9 GB'],['checkout-fix','1.6 GB'],['pixel-api','1.6 GB'],['search-v2','1.1 GB'],['storefront','0.8 GB']];
+const K={ask:.35,tool:1.95,say:2.75,rows:3.05,keep:4.15,reply:6.35,tool2:8.05,done:9.0};
+function agent(t){const u=t-A0,yy=390+(1-out(P(u,0,.4)))*1000+inn(P(t,A1-.25,A1))*1000,h=812;
+  const cap=u<K.keep?['Or just ask','your agent.']:u<K.reply?['It even spots what','is not junk.']:u<K.done?['Deletes only','what you picked.']:['6.5 GB back.','Photos safe.'];
+  const cs=u<K.keep?0:u<K.reply?K.keep:u<K.done?K.reply:K.done,a=out(P(u,cs,cs+.2));title(cap[0],130-(1-a)*30,8.5,'#fff',a);title(cap[1],235-(1-a)*30,8.5,'#5fd75f',a);
+  win(yy,h,'your agent');g.save();g.beginPath();g.rect(TX+4,yy+48,TW-8,h-52);g.clip();
+  const scroll=out(P(u,K.reply-.35,K.reply+.1))*340+out(P(u,K.done-.2,K.done+.15))*70,X=TX+34;let y=yy+100-scroll;
+  const user=(s,at,yy2,n)=>{const p=P(u,at-.1,at);if(!p)return;g.globalAlpha=p;g.fillStyle='#2b3040';g.fillRect(X-12,yy2-38,TW-44,n*40+22);g.fillStyle='#5fafff';g.fillRect(X-12,yy2-38,6,n*40+22);mono(typed(s,u,at,46),X+10,yy2,28,'#fff',1,TW-90);g.globalAlpha=1};
+  user('Use reclaim to find what I can delete in my projects.',K.ask,y,1);y+=84;
+  const tool=(s,at,yy2,end)=>{if(u<at)return;const on=u<end;g.fillStyle=on&&Math.floor(u*6)%2?'#2f6b2f':'#5fd75f';g.fillRect(X,yy2-19,18,18);mono(s,X+32,yy2,26,'#aab2c3',0,TW-100)};
+  tool('reclaim scan --json',K.tool,y,K.say);y+=58;
+  const fade=(at,f)=>{const p=P(u,at,at+.15);if(p){g.globalAlpha=p;f();g.globalAlpha=1}};
+  fade(K.say,()=>mono('You can free up to 10.0 GB.',X,y,30,'#fff',1));y+=54;
+  ROWS.forEach((r,i)=>{fade(K.rows+i*.16,()=>{const w=parseFloat(r[1])/4.9*330*out(P(u,K.rows+i*.16,K.rows+.5+i*.16));const pick=i<2&&u>K.reply+.5;mono(r[0],X,y,27,pick?'#5fd75f':'#d5dae5',pick);g.fillStyle=pick?'#5fd75f':JUNK[i];g.fillRect(X+330,y-22,w,26);mono(r[1],X+690+40,y,27,'#fff',1)});y+=46});y+=24;
+  fade(K.keep,()=>{const p=1+.03*Math.sin(P(u,K.keep,K.keep+.4)*Math.PI);g.fillStyle='#3a2f10';g.fillRect(X-12,y-38,TW-44,106);g.fillStyle='#ffaf00';g.fillRect(X-12,y-38,6,106);mono('Keep product-photos.',X+10,y+4,30*p,'#ffaf00',1);mono('Those look like original photos, and git has no copy.',X+10,y+48,26,'#f3e3bd',0,TW-90)});y+=130;
+  user('Delete the dark-mode and checkout-fix ones. Keep the photos.',K.reply,y,2);y+=122;
+  tool('reclaim clean --yes --only …/dark-mode/… --only …/checkout-fix/…',K.tool2,y,K.done);y+=100;
+  fade(K.done,()=>{mono('Freed 6.5 GB.',X,y+6,44,'#5fd75f',1);mono('product-photos is untouched.',X,y+56,28,'#fff')});
+  g.restore();{const n='Real conversation with Claude Code, shortened';mono(n,W/2-n.length*20*.301,yy+h+28,20,'#6f7788')}
+  if(u>K.done){const p=back(P(u,K.done,K.done+.4));mon(W-300,yy+h-20-160*p-20,20,Math.floor(t*7)%2==0)}
+}
+// ---- 4: the end
+function end(t){const u=t-A1;if(u<0)return;const p=back(P(u,0,.4));mon(W/2-220*p,150+(1-p)*200,44*p,u<1.6?Math.floor(t*7)%2==0:Math.floor(t*2)%5==4);
+  const sh=['#00afff','#00afaf','#00d7af','#00d787','#00d75f','#00d787','#00d7af'];title('reclaim',590,20,i=>sh[(i+Math.floor(t*8))%7],P(u,.15,.3));
+  title('Get your disk back.',780,7,'#fff',P(u,.4,.55));
+  const q=out(P(u,.7,1));g.globalAlpha=q;g.fillStyle='#23262e';g.fillRect(90,884,W-180,86);g.strokeStyle='#5fd75f';g.lineWidth=4;g.strokeRect(92,886,W-184,82);let s='npx skills add jdconley/reclaim';mono(s,W/2-s.length*38*.301,940,38,'#fff',1);
+  s='github.com/jdconley/reclaim';mono(s,W/2-s.length*36*.301,1040,36,'#5fd75f',1);
+  g.globalAlpha=P(u,1.1,1.3);s='Free and open source, for macOS and Linux';mono(s,W/2-s.length*27*.301,1096,27,'#d5dae5');
+  s='Claude Code · Codex · ChatGPT · Antigravity · T3 Code';mono(s,W/2-s.length*27*.301,1150,27,'#aab2c3');g.globalAlpha=1}
+// ---- the strip along the bottom: how much of the video is left to eat
+function strip(t){g.fillStyle='#2a2e37';g.fillRect(0,FLOOR,W,6);const x=(W+60)*(t/DUR)-60;for(let i=0;i<27;i++){const d=20+i*40;if(d>x+44){g.fillStyle='#59606f';g.fillRect(d-5,FLOOR+46,10,10)}}mon(x,FLOOR+26,6,Math.floor(t*6)%2==0)}
+window.draw=i=>{const t=i/FPS;g.globalAlpha=1;g.fillStyle='#0c0e12';g.fillRect(0,0,W,H);g.fillStyle='#12151b';for(let y=0;y<H;y+=54)for(let x=(y/54%2)*54;x<W;x+=108)g.fillRect(x,y,54,54);
+  let shake=0;if(t<EAT)shake=2;else if(t<EATEN)shake=7;g.save();g.translate(Math.round((rnd(i)-.5)*shake),Math.round((rnd(i+999)-.5)*shake));
+  if(t<EATEN+.3)heap(t);g.restore();
+  if(t<EAT){g.fillStyle='rgba(12,14,18,.86)';g.fillRect(0,60,W,300);title('Your coding agents',110,8.5);title('are eating your disk.',200,8.5,'#ff5f5f');
+    const f=.62+.37*P(t,0,EAT-.3);g.fillStyle='#23262e';g.fillRect(90,300,W-300,30);g.fillStyle=f>.85&&Math.floor(t*8)%2?'#fff':'#ff5f5f';g.fillRect(90,300,(W-300)*f,30);px(Math.floor(f*100)+'%',W-180,296,5,'#fff',{x0:W-180})}
+  else if(t<T0){title('Time to eat back.',170,10,'#5fd75f',P(t,EAT,EAT+.1))}
+  if(t>=T0&&t<S2)scan(t);if(t>=A0&&t<A1)agent(t);end(t);strip(t)};
+window.N=Math.round(DUR*FPS);draw(0);
+</script>
