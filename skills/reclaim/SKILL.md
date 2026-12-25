@@ -18,10 +18,11 @@ command, since your shell may not remember it from the last one:
 
 ```sh
 RECLAIM="/full/path/to/this/skill/scripts/reclaim"
-sh "$RECLAIM" --version
+"$RECLAIM" --version
 ```
 
-Use it even if `reclaim` is also installed: that one may be older and lack options used here.
+If that says "permission denied", put `sh` in front. Use this copy even if `reclaim` is also
+installed: that one may be older and lack options used here.
 
 If you have no shell on the user's own machine (a cloud sandbox, a web chat), say so and point them
 to <https://github.com/jdconley/reclaim#install>. Scanning your sandbox tells them nothing.
@@ -30,7 +31,7 @@ to <https://github.com/jdconley/reclaim#install>. Scanning your sandbox tells th
 
 ```sh
 scan=$(mktemp -t reclaim.XXXXXX) && echo "$scan"
-sh "$RECLAIM" scan --json > "$scan"
+"$RECLAIM" scan --json > "$scan"
 ```
 
 - With hundreds of repos this takes two to three minutes and prints nothing until it ends. Run it in
@@ -38,7 +39,7 @@ sh "$RECLAIM" scan --json > "$scan"
 - Do not print the file. It can hold thousands of items.
 - Warnings on stderr name repos that could not be read. The rest of the scan is still good.
 - To narrow it, add `--only <DIR>` for one project, or `--category package-caches --category xcode`
-  for a quick look that skips the repos. `sh "$RECLAIM" categories` lists them all.
+  for a quick look that skips the repos. `"$RECLAIM" categories` lists them all.
 
 Read the totals, then the biggest items (use the path printed above):
 
@@ -66,7 +67,7 @@ that simulator.
 Pass every chosen path with its own `--only`:
 
 ```sh
-sh "$RECLAIM" clean --yes --json --only "/path/one" --only "/path/two"
+"$RECLAIM" clean --yes --json --only "/path/one" --only "/path/two"
 ```
 
 `--only` also accepts a folder above several items, such as a whole project, if the user chose
