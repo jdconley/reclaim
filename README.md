@@ -1,7 +1,39 @@
+<div align="center">
+
+<img src="assets/icon.png" width="112" alt="The reclaim monster, a green one-eyed pixel creature">
+
 # reclaim
 
-A zero-dependency, memory-safe Rust CLI that finds and safely reclaims disk space from developer
-tool caches and AI coding agent worktree bloat.
+**Your coding agents are eating your disk. Eat back.**
+
+Finds the build junk that AI agent worktrees and dev tools leave behind,<br>checks that nothing needs it, and deletes only what you say.
+
+[![Release](https://img.shields.io/github/v/release/jdconley/reclaim?color=5fd75f)](https://github.com/jdconley/reclaim/releases/latest)
+[![CI](https://github.com/jdconley/reclaim/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/jdconley/reclaim/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-5fafff)](LICENSE)
+![macOS and Linux](https://img.shields.io/badge/runs_on-macOS_%7C_Linux-d75fd7)
+![Zero dependencies](https://img.shields.io/badge/dependencies-0-ffaf00)
+
+<a href="demo/reclaim-demo.mp4"><img src="assets/scan.gif" width="720" alt="reclaim scanning a Mac: a green monster eats its way along a pile of blocks while the total climbs to 322.4 GB"></a>
+
+<sub>A real scan of one Mac, sped up, with folder names changed. The total is an upper limit: see <a href="#sizes">Sizes</a>.</sub>
+
+**[▶ Watch the 38-second demo](demo/reclaim-demo.mp4)**
+
+[Install](#install) · [Set up your agent](#set-up-your-agent) · [Usage](#usage) · [Is it safe?](#safety-model)
+
+</div>
+
+## Quick start
+
+```sh
+brew tap jdconley/reclaim https://github.com/jdconley/reclaim
+brew install jdconley/reclaim/reclaim
+reclaim scan
+```
+
+`scan` never deletes anything. When you have read the list, `reclaim clean --yes` deletes it, and
+`--only` or `--exclude` narrows it down. Or [set up your agent](#set-up-your-agent) and just ask.
 
 ## Why this exists
 
@@ -44,7 +76,7 @@ cannot recognize every case.
 
 ## Install
 
-With [Homebrew](https://brew.sh), on macOS or Linux, with nothing to compile:
+**Homebrew**, on macOS or Linux, with nothing to compile:
 
 ```sh
 brew tap jdconley/reclaim https://github.com/jdconley/reclaim
@@ -53,12 +85,12 @@ brew install jdconley/reclaim/reclaim
 
 `brew upgrade reclaim` picks up new versions.
 
-Without Homebrew, download the archive for your machine from the
+**Without Homebrew**, download the archive for your machine from the
 [latest release](https://github.com/jdconley/reclaim/releases/latest) and put the `reclaim` binary
 inside it on your `PATH`. The binaries are not notarized by Apple, so macOS blocks one downloaded
 with a browser; Homebrew and `curl` downloads are not affected.
 
-From source, with Rust 1.78 or newer and no other dependencies:
+**From source**, with Rust 1.78 or newer and no other dependencies:
 
 ```sh
 cargo install --git https://github.com/jdconley/reclaim
@@ -67,23 +99,73 @@ cargo install --git https://github.com/jdconley/reclaim
 `reclaim` runs `git` and `lsof`, which macOS already has once the Xcode Command Line Tools are
 installed. Without `lsof` it reports everything as skipped.
 
-## Use it from an AI agent
+## Set up your agent
 
-This repository is also a plugin with one skill, [`skills/reclaim`](skills/reclaim/SKILL.md). It
-teaches an agent to scan, show you what is worth deleting, and delete only what you picked. Install
-`reclaim` itself as above, or let the agent offer to. Then ask something like "my disk is full, what
-can I delete?"
+The [`reclaim` skill](skills/reclaim/SKILL.md) teaches an agent to scan, show you what is worth
+deleting, and delete only what you picked. Install `reclaim` itself as above, or let the agent offer
+to. Then ask:
 
-| Agent | Install |
+> My disk is full. What can I delete?
+
+<p align="center"><img src="assets/agent.png" width="600" alt="An agent runs reclaim scan, lists up to 10.0 GB by project, and warns to keep the product-photos folder because it holds original photos"></p>
+<p align="center"><sub>A real conversation with Claude Code, shortened.</sub></p>
+
+| Agent | How |
 |---|---|
-| Any, with [skills.sh](https://skills.sh) | `npx skills add jdconley/reclaim -g` |
-| Claude Code | `claude plugin marketplace add jdconley/reclaim`<br>`claude plugin install reclaim@reclaim` |
-| Codex and the ChatGPT desktop app | `codex plugin marketplace add jdconley/reclaim`<br>`codex plugin add reclaim@reclaim` |
-| Antigravity | `agy plugin install https://github.com/jdconley/reclaim` |
-| T3 Code | Nothing of its own: it uses what you installed for the agent it runs, such as Claude Code or Codex |
+| [Claude Code](#claude-code) | Plugin |
+| [Codex](#codex-and-the-chatgpt-desktop-app) | Plugin |
+| [ChatGPT desktop app](#codex-and-the-chatgpt-desktop-app) | The same plugin as Codex |
+| [Antigravity](#antigravity) | Plugin |
+| [T3 Code](#t3-code) | Uses the agent it runs |
+| [Cursor, Gemini CLI, GitHub Copilot, OpenCode, Windsurf and more](#every-other-agent) | [skills.sh](https://skills.sh) |
 
-The skill needs a shell on your machine, so it cannot help in a chat that runs only in the cloud,
-such as ChatGPT on the web.
+### Claude Code
+
+```sh
+claude plugin marketplace add jdconley/reclaim
+claude plugin install reclaim@reclaim
+```
+
+To update: `claude plugin marketplace update reclaim`, then `claude plugin update reclaim@reclaim`.
+
+### Codex and the ChatGPT desktop app
+
+```sh
+codex plugin marketplace add jdconley/reclaim
+codex plugin add reclaim@reclaim
+```
+
+To update: `codex plugin marketplace upgrade reclaim`, then the second command again. ChatGPT on the
+web cannot use it, because the skill needs a shell on your machine.
+
+### Antigravity
+
+```sh
+agy plugin install https://github.com/jdconley/reclaim
+```
+
+To update, run it again.
+
+### T3 Code
+
+Nothing extra to install. T3 Code runs other agents, so set up the one you use in it, such as Claude
+Code or Codex.
+
+### Every other agent
+
+[skills.sh](https://skills.sh) installs the skill for the agents it finds on your machine:
+
+```sh
+npx skills add jdconley/reclaim -g
+```
+
+Or name the ones you want:
+
+```sh
+npx skills add jdconley/reclaim -g -a cursor gemini-cli github-copilot opencode windsurf
+```
+
+To update: `npx skills update reclaim -g`.
 
 ## Usage
 
@@ -159,7 +241,10 @@ the other link keeps the data. One case cannot be detected: files cloned on APFS
 system, share their data invisibly, so a folder full of clones frees less than it says. pnpm
 does this to every `node_modules`, so on a Mac read the total as "up to".
 
-## Performance notes
+## Under the hood
+
+<details>
+<summary><b>Performance</b></summary>
 
 The `gitignored` detector spawns one `git` subprocess per discovered repository (`git clean
 -ndX`, plus `check-ignore`/`status --porcelain` for any candidate it finds), parallelized across
@@ -172,7 +257,10 @@ candidates, a scan takes two to three minutes.
 Active use is checked against a single `lsof` snapshot, taken once per scan in about a second,
 rather than one `lsof +D` directory walk per candidate.
 
-## Design notes
+</details>
+
+<details>
+<summary><b>Design</b></summary>
 
 - The parallel directory walker (`src/walk.rs`) is a small `std::thread` worker pool over a
   shared queue, not a port of any existing crate's internals. [`dua-core`](https://github.com/Byron/dua-cli)
@@ -189,12 +277,17 @@ rather than one `lsof +D` directory walk per candidate.
   for *display*, but it is deliberately read-only; `reclaim`'s safety pipeline is what lets it
   go further and actually delete things.
 
-## Releasing
+</details>
+
+<details>
+<summary><b>Releasing</b></summary>
 
 Set the version in `Cargo.toml` and `plugin.json`, run `cargo build` to update `Cargo.lock`, commit, then push a
 matching tag such as `v0.2.0`. The [release workflow](.github/workflows/release.yml) builds the
 macOS and Linux binaries, publishes the GitHub release, and updates `Formula/reclaim.rb`.
 
+</details>
+
 ## License
 
-MIT
+[MIT](LICENSE)
