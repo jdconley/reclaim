@@ -38,7 +38,7 @@ reclaim scan
 ## Demo
 
 A real scan, then a real agent that finds the junk, keeps the photos, and deletes only what it was
-told to. There is sound.
+told to. Unmute it for the soundtrack.
 
 https://github.com/user-attachments/assets/e4379cd4-60b8-436c-b3b5-2835e3b4db9d
 
