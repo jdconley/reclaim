@@ -42,7 +42,8 @@ told to. Unmute it for the soundtrack.
 
 https://github.com/user-attachments/assets/e4379cd4-60b8-436c-b3b5-2835e3b4db9d
 
-[Download the video](https://github.com/jdconley/reclaim/raw/main/demo/reclaim-demo.mp4)
+[Download the video](https://github.com/jdconley/reclaim/raw/demo/reclaim-demo.mp4), or see
+[how it was made](https://github.com/jdconley/reclaim/tree/demo).
 
 ## Why this exists
 

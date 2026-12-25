@@ -1,4 +1,0 @@
-# Homebrew and the agent plugins clone this repository, and none of them need the demo video.
-# To get it: git lfs pull --include=demo --exclude=""
-[lfs]
-	fetchexclude = demo

@@ -1,2 +1,0 @@
-demo/*.mp4 filter=lfs diff=lfs merge=lfs -text
-demo/source/data.js filter=lfs diff=lfs merge=lfs -text
