@@ -1,6 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "reclaim",
+  "version": "0.4.0",
   "description": "Find and safely free disk space used by build output, caches and AI agent worktrees.",
   "author": { "name": "JD Conley" },
   "homepage": "https://github.com/jdconley/reclaim",

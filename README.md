@@ -183,7 +183,7 @@ rather than one `lsof +D` directory walk per candidate.
 
 ## Releasing
 
-Set the version in `Cargo.toml`, run `cargo build` to update `Cargo.lock`, commit, then push a
+Set the version in `Cargo.toml` and `plugin.json`, run `cargo build` to update `Cargo.lock`, commit, then push a
 matching tag such as `v0.2.0`. The [release workflow](.github/workflows/release.yml) builds the
 macOS and Linux binaries, publishes the GitHub release, and updates `Formula/reclaim.rb`.
 
