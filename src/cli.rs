@@ -4,11 +4,15 @@
 //! that this stays simple and keeps the zero-dependency guarantee.
 
 use crate::activity::OpenFiles;
-use crate::detectors::{self, Detection};
+use crate::detectors::gitignored::GitignoredDetector;
+use crate::detectors::{self, Detection, Detector, Scan};
+use crate::exclude::Exclusions;
+use crate::format;
 use crate::json::Value;
 use crate::model::{Candidate, Finding, Removal, SkipReason, Verdict};
 use crate::parallel::{self, default_threads};
 use crate::process;
+use crate::progress::{Progress, Stage};
 use crate::safety::{self, RepoContext};
 use crate::walk;
 use std::collections::BTreeMap;
@@ -38,10 +42,12 @@ COMMANDS:
     --version            Show the version
 
 OPTIONS (scan, clean):
+    --exclude <DIR>       Leave this folder and everything in it alone (repeatable)
     --category <NAME>    Only run the named detector (repeatable); see `reclaim categories`
     --json                Emit machine-readable JSON instead of a table
     --yes                 (clean only) Actually delete; without this, clean is a dry run
     --threads <N>         Worker threads used to size each candidate (default: available cores)
+    --no-progress         Do not show the live display (it only ever appears in a terminal)
 
 A candidate is only shown as cleanable if no running process has it open. One found in a git
 repository must also be ignored by that repository, which must have no uncommitted changes, and
@@ -55,6 +61,8 @@ fn home_dir() -> Option<PathBuf> {
 
 struct Options {
     categories: Vec<String>,
+    exclude: Vec<PathBuf>,
+    progress: bool,
     json: bool,
     yes: bool,
     threads: usize,
@@ -64,6 +72,8 @@ impl Default for Options {
     fn default() -> Self {
         Self {
             categories: Vec::new(),
+            exclude: Vec::new(),
+            progress: true,
             json: false,
             yes: false,
             threads: default_threads(),
@@ -81,6 +91,12 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
                 let value = args.get(i).ok_or("--category requires a value")?;
                 options.categories.push(value.clone());
             }
+            "--exclude" => {
+                i += 1;
+                let value = args.get(i).ok_or("--exclude requires a folder")?;
+                options.exclude.push(PathBuf::from(value));
+            }
+            "--no-progress" => options.progress = false,
             "--json" => options.json = true,
             "--yes" => options.yes = true,
             "--threads" => {
@@ -177,25 +193,58 @@ fn run_scan_or_clean(options: &Options, is_clean: bool) -> bool {
         selected
     };
 
+    let exclusions = match Exclusions::new(&options.exclude) {
+        Ok(exclusions) => exclusions,
+        Err(err) => return fail(&err),
+    };
+    let deleting = is_clean && options.yes;
+    let progress = if options.progress {
+        Progress::start(&home, plan(&active_detectors, deleting))
+    } else {
+        Progress::hidden()
+    };
+
     let mut detections: Vec<Detection> = Vec::new();
     for detector in &active_detectors {
-        detections.extend(detector.detect(&home));
+        if detector.name() != GitignoredDetector.name() {
+            progress.stage(Stage::Caches, None);
+        }
+        detections.extend(detector.detect(&Scan {
+            home: &home,
+            exclusions: &exclusions,
+            progress: &progress,
+        }));
     }
+    detections.retain(|detection| !exclusions.covers(&detection.candidate.path));
 
     // Checking is one git subprocess after another per candidate, so it runs in parallel. Sizing
     // is parallel within each candidate already.
+    progress.stage(Stage::Safety, Some(detections.len()));
     let open_files = OpenFiles::capture();
     let verdicts = parallel::map(&detections, default_threads(), |detection| {
-        safety::assess(&detection.candidate, detection.context, &open_files)
+        let _work = progress.work(&detection.candidate.path);
+        if let Some(excluded) = exclusions.inside(&detection.candidate.path) {
+            return Verdict::Skip(SkipReason::Excluded(excluded.display().to_string()));
+        }
+        let verdict = safety::assess(&detection.candidate, detection.context, &open_files);
+        progress.add(matches!(verdict, Verdict::Safe) as u64);
+        verdict
     });
+
+    let safe = verdicts.iter().filter(|v| matches!(v, Verdict::Safe));
+    progress.stage(Stage::Weigh, Some(safe.count()));
     let mut findings: Vec<(Finding, RepoContext)> = detections
         .into_iter()
         .zip(verdicts)
         .map(|(detection, verdict)| {
+            let path = &detection.candidate.path;
             let bytes = match &verdict {
-                Verdict::Safe => walk::size_of(&detection.candidate.path, options.threads)
-                    .ok()
-                    .map(|report| report.bytes),
+                Verdict::Safe => {
+                    let _work = progress.work(path);
+                    walk::size_of(path, options.threads, progress.tally())
+                        .ok()
+                        .map(|report| report.bytes)
+                }
                 Verdict::Skip(_) => None,
             };
             let finding = Finding {
@@ -210,20 +259,54 @@ fn run_scan_or_clean(options: &Options, is_clean: bool) -> bool {
     // Largest-first among the safe findings; skipped findings are reported afterward.
     findings.sort_by_key(|(finding, _)| std::cmp::Reverse(finding.bytes.unwrap_or(0)));
 
-    let deleted = if is_clean && options.yes {
-        delete_safe_findings(&findings)
+    let deleted = if deleting {
+        delete_safe_findings(&findings, &progress)
     } else {
         Vec::new()
     };
     let findings: Vec<Finding> = findings.into_iter().map(|(finding, _)| finding).collect();
 
+    progress.finish();
     if options.json {
         print_json(&findings, is_clean, options.yes, &deleted);
     } else {
         print_table(&findings, is_clean, options.yes, &deleted);
+        let (folders, bytes) = if deleting {
+            total(
+                deleted
+                    .iter()
+                    .filter(|d| d.error.is_none())
+                    .map(|d| d.bytes),
+            )
+        } else {
+            total(findings.iter().filter_map(|finding| finding.bytes))
+        };
+        progress.finale(deleting, folders, bytes);
     }
 
     deleted.iter().all(|outcome| outcome.error.is_none())
+}
+
+/// The stages a run goes through, so the display can say how far along it is.
+fn plan(active_detectors: &[Box<dyn Detector>], deleting: bool) -> Vec<Stage> {
+    let is_gitignored = |name: &str| name == GitignoredDetector.name();
+    let mut names = active_detectors.iter().map(|detector| detector.name());
+    let mut stages = Vec::new();
+    if !names.clone().all(is_gitignored) {
+        stages.push(Stage::Caches);
+    }
+    if names.any(is_gitignored) {
+        stages.extend([Stage::Repos, Stage::Ignored]);
+    }
+    stages.extend([Stage::Safety, Stage::Weigh]);
+    if deleting {
+        stages.push(Stage::Delete);
+    }
+    stages
+}
+
+fn total(sizes: impl Iterator<Item = u64>) -> (usize, u64) {
+    sizes.fold((0, 0), |(n, sum), bytes| (n + 1, sum + bytes))
 }
 
 /// The outcome of attempting to delete one safe finding.
@@ -236,13 +319,19 @@ struct DeleteOutcome {
 /// How old the open-files snapshot may be when something is deleted based on it.
 const MAX_SNAPSHOT_AGE: Duration = Duration::from_secs(2);
 
-fn delete_safe_findings(findings: &[(Finding, RepoContext)]) -> Vec<DeleteOutcome> {
+fn delete_safe_findings(
+    findings: &[(Finding, RepoContext)],
+    progress: &Progress,
+) -> Vec<DeleteOutcome> {
+    let safe = findings.iter().filter(|(finding, _)| finding.is_safe());
+    progress.stage(Stage::Delete, Some(safe.count()));
     let mut open_files = OpenFiles::capture();
     let mut captured = Instant::now();
     findings
         .iter()
         .filter(|(finding, _)| finding.is_safe())
         .map(|(finding, context)| {
+            let _work = progress.work(&finding.candidate.path);
             // Scanning, and deleting everything before this item, can take minutes. Someone may
             // have started a build here since, so nothing is deleted on the old verdict.
             if captured.elapsed() > MAX_SNAPSHOT_AGE {
@@ -253,6 +342,9 @@ fn delete_safe_findings(findings: &[(Finding, RepoContext)]) -> Vec<DeleteOutcom
                 Verdict::Safe => remove(&finding.candidate),
                 Verdict::Skip(reason) => Err(format!("no longer safe to delete: {reason}")),
             };
+            if result.is_ok() {
+                progress.add(finding.bytes.unwrap_or(0));
+            }
             DeleteOutcome {
                 path: finding.candidate.path.clone(),
                 bytes: finding.bytes.unwrap_or(0),
@@ -313,7 +405,7 @@ fn print_table(
         };
         outln!("{verb}:");
         for finding in &listed {
-            let size = format_bytes(finding.bytes.unwrap_or(0));
+            let size = format::bytes(finding.bytes.unwrap_or(0));
             outln!(
                 "  {:>10}  [{}]  {}",
                 size,
@@ -323,7 +415,7 @@ fn print_table(
             outln!("              {}", finding.candidate.reason);
         }
         let total: u64 = listed.iter().filter_map(|f| f.bytes).sum();
-        outln!("\nTotal: {}", format_bytes(total));
+        outln!("\nTotal: {}", format::bytes(total));
     }
 
     if !skipped.is_empty() {
@@ -440,41 +532,16 @@ fn skip_reason_code(reason: &SkipReason) -> String {
         SkipReason::NotIgnored => "not_ignored",
         SkipReason::NotClean(_) => "not_clean",
         SkipReason::Precious(_) => "precious",
+        SkipReason::Excluded(_) => "excluded",
         SkipReason::Inspection(_) => "inspection_failed",
     }
     .to_string()
-}
-
-/// Render a byte count as a short human-readable string, e.g. `1.2 GB`. Uses binary (1024-based)
-/// units labeled with SI names, matching what `du`/Activity Monitor show on macOS.
-fn format_bytes(bytes: u64) -> String {
-    const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
-    let mut value = bytes as f64;
-    let mut unit = 0;
-    while value >= 1024.0 && unit < UNITS.len() - 1 {
-        value /= 1024.0;
-        unit += 1;
-    }
-    if unit == 0 {
-        format!("{bytes} {}", UNITS[unit])
-    } else {
-        format!("{value:.1} {}", UNITS[unit])
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::testutil::temp_dir;
-
-    #[test]
-    fn formats_bytes_at_each_scale() {
-        assert_eq!(format_bytes(0), "0 B");
-        assert_eq!(format_bytes(512), "512 B");
-        assert_eq!(format_bytes(1536), "1.5 KB");
-        assert_eq!(format_bytes(5 * 1024 * 1024), "5.0 MB");
-        assert_eq!(format_bytes(3 * 1024 * 1024 * 1024), "3.0 GB");
-    }
 
     #[test]
     fn parses_known_options() {
@@ -487,12 +554,15 @@ mod tests {
             "--yes".to_string(),
             "--threads".to_string(),
             "2".to_string(),
+            "--exclude".to_string(),
+            "/keep".to_string(),
         ];
         let options = parse_options(&args).unwrap();
         assert_eq!(options.categories, vec!["xcode", "gitignored"]);
         assert!(options.json);
         assert!(options.yes);
         assert_eq!(options.threads, 2);
+        assert_eq!(options.exclude, [PathBuf::from("/keep")]);
     }
 
     #[test]
@@ -505,6 +575,7 @@ mod tests {
     fn rejects_missing_option_values() {
         assert!(parse_options(&["--category".to_string()]).is_err());
         assert!(parse_options(&["--threads".to_string()]).is_err());
+        assert!(parse_options(&["--exclude".to_string()]).is_err());
     }
 
     #[test]
@@ -543,7 +614,7 @@ mod tests {
         });
         let _held = std::fs::File::create(busy.join("sub/log")).unwrap();
 
-        let outcomes = delete_safe_findings(&findings);
+        let outcomes = delete_safe_findings(&findings, &Progress::hidden());
         assert!(outcomes[0].error.is_none() && !idle.exists());
         let error = outcomes[1].error.as_deref().unwrap();
         assert!(error.contains("no longer safe") && busy.join("sub/log").exists());

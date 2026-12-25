@@ -10,10 +10,9 @@
 //! detector. If it adopts that pattern later, it belongs alongside the other harness worktree
 //! roots instead.
 
-use super::{Detection, Detector};
+use super::{Detection, Detector, Scan};
 use crate::model::Candidate;
 use crate::safety::RepoContext;
-use std::path::Path;
 
 pub struct AntigravityDetector;
 
@@ -26,7 +25,8 @@ impl Detector for AntigravityDetector {
         "Antigravity's Electron/Chromium cache directories (HTTP cache, GPU cache, code cache); its session data and extensions are left untouched."
     }
 
-    fn detect(&self, home: &Path) -> Vec<Detection> {
+    fn detect(&self, scan: &Scan) -> Vec<Detection> {
+        let home = scan.home;
         let base = home.join("Library/Application Support/Antigravity");
         if !base.exists() {
             return Vec::new();
@@ -69,7 +69,7 @@ mod tests {
         fs::create_dir_all(base.join("Session Storage")).unwrap(); // real state, not cache
         fs::create_dir_all(base.join("Partitions")).unwrap(); // real state, not cache
 
-        let detections = AntigravityDetector.detect(home.path());
+        let detections = AntigravityDetector.detect(&Scan::quiet(home.path()));
         assert_eq!(detections.len(), 1);
         assert!(detections[0].candidate.path.ends_with("Cache"));
     }
@@ -77,6 +77,8 @@ mod tests {
     #[test]
     fn absent_app_yields_no_detections() {
         let home = temp_dir("antigravity-absent");
-        assert!(AntigravityDetector.detect(home.path()).is_empty());
+        assert!(AntigravityDetector
+            .detect(&Scan::quiet(home.path()))
+            .is_empty());
     }
 }

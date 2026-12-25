@@ -75,6 +75,7 @@ reclaim scan                # report what's reclaimable, without touching anythi
 reclaim scan --category xcode --category gitignored
 reclaim clean                # same report as scan (dry run by default)
 reclaim clean --yes          # actually delete the safe candidates found above
+reclaim scan --exclude ~/src/art --exclude ~/src/app/downloads   # leave these alone
 reclaim scan --json          # machine-readable output for scripting
 ```
 
@@ -83,6 +84,15 @@ reclaim (or did reclaim, with `--yes`), and what it skipped, with the exact reas
 PID 1234 `node`", "not declared disposable by the repo's .gitignore", or "repo has uncommitted
 changes outside this ignored path". `clean --yes` exits with an error if anything could not be
 deleted, and lists what and why.
+
+`--exclude` leaves a folder and everything in it alone, and works with both `scan` and `clean`. A
+larger folder that contains an excluded one is not deleted either; it is listed as skipped.
+Exclusions are not remembered, so pass the same ones to `clean --yes` as to the scan you read. A
+folder that does not exist is an error, so that a typo cannot get something deleted.
+
+In a terminal, both commands show what they are doing while they work. That display goes to stderr
+and never appears in piped or scripted output. `--no-progress` turns it off, and `NO_COLOR=1` turns
+off its colors.
 
 ## Built-in categories
 

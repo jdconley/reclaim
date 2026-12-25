@@ -7,7 +7,7 @@
 //! Xcode. Simulator devices are not caches: deleting one also deletes the apps and data on it, and
 //! it has to be created again by hand, so the reason shown to the user says so.
 
-use super::{Detection, Detector};
+use super::{Detection, Detector, Scan};
 use crate::json;
 use crate::model::{Candidate, Removal};
 use crate::process::{self, DEFAULT_TIMEOUT};
@@ -32,7 +32,8 @@ impl Detector for XcodeDetector {
         "Xcode DerivedData, old iOS DeviceSupport symbol caches beyond the most recent few, and Simulator devices that have been Shutdown and untouched for over a week."
     }
 
-    fn detect(&self, home: &Path) -> Vec<Detection> {
+    fn detect(&self, scan: &Scan) -> Vec<Detection> {
+        let home = scan.home;
         let mut detections = Vec::new();
         detections.extend(derived_data(home));
         detections.extend(device_support(home));

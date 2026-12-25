@@ -50,6 +50,8 @@ pub enum SkipReason {
     NotClean(String),
     /// The path is ignored, but holds something that looks irreplaceable.
     Precious(String),
+    /// Deleting the path would also delete a folder the user excluded.
+    Excluded(String),
     /// The path could not be inspected (permission denied, vanished mid-scan, etc).
     Inspection(String),
 }
@@ -66,6 +68,7 @@ impl std::fmt::Display for SkipReason {
                     "may hold data that cannot be rebuilt (contains {detail})"
                 )
             }
+            SkipReason::Excluded(detail) => write!(f, "contains the excluded folder {detail}"),
             SkipReason::Inspection(detail) => write!(f, "could not inspect ({detail})"),
         }
     }

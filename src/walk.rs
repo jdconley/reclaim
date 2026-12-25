@@ -42,6 +42,7 @@ struct Shared {
     cvar: Condvar,
     pending: AtomicUsize,
     total_bytes: AtomicU64,
+    live: Arc<AtomicU64>,
     errors: Mutex<Vec<WalkError>>,
 }
 
@@ -50,9 +51,13 @@ struct Shared {
 /// Uses up to `threads` worker threads (always at least one). Returns a [`SizeReport`] rather
 /// than a plain integer because a partial result (with recorded errors) is more useful than a
 /// hard failure when a candidate directory contains a handful of permission-denied entries.
-pub fn size_of(root: &Path, threads: usize) -> io::Result<SizeReport> {
+///
+/// `live` goes up by the same amount as the result while the walk is still running, so that sizing
+/// one huge directory can show progress. It is only added to, never reset.
+pub fn size_of(root: &Path, threads: usize, live: &Arc<AtomicU64>) -> io::Result<SizeReport> {
     let meta = fs::symlink_metadata(root)?;
     if !meta.is_dir() {
+        live.fetch_add(meta.len(), Ordering::Relaxed);
         return Ok(SizeReport {
             bytes: meta.len(),
             errors: Vec::new(),
@@ -65,6 +70,7 @@ pub fn size_of(root: &Path, threads: usize) -> io::Result<SizeReport> {
         cvar: Condvar::new(),
         pending: AtomicUsize::new(1),
         total_bytes: AtomicU64::new(0),
+        live: Arc::clone(live),
         errors: Mutex::new(Vec::new()),
     });
 
@@ -173,6 +179,7 @@ fn visit_directory(shared: &Shared, path: &Path) {
             shared
                 .total_bytes
                 .fetch_add(metadata.len(), Ordering::Relaxed);
+            shared.live.fetch_add(metadata.len(), Ordering::Relaxed);
         }
     }
 }
@@ -199,7 +206,7 @@ mod tests {
         let file = dir.path().join("a.txt");
         fs::write(&file, b"hello world").unwrap();
 
-        let report = size_of(&file, 2).unwrap();
+        let report = size_of(&file, 2, &Arc::default()).unwrap();
         assert_eq!(report.bytes, 11);
         assert!(report.errors.is_empty());
     }
@@ -212,8 +219,10 @@ mod tests {
         fs::write(dir.path().join("a/b/two.bin"), vec![0u8; 250]).unwrap();
         fs::write(dir.path().join("a/b/c/three.bin"), vec![0u8; 7]).unwrap();
 
-        let report = size_of(dir.path(), 4).unwrap();
+        let live = Arc::new(AtomicU64::new(1));
+        let report = size_of(dir.path(), 4, &live).unwrap();
         assert_eq!(report.bytes, 100 + 250 + 7);
+        assert_eq!(live.load(Ordering::Relaxed), 1 + report.bytes);
         assert!(report.errors.is_empty());
     }
 
@@ -225,15 +234,15 @@ mod tests {
             fs::write(dir.path().join(format!("d{i}/f.bin")), vec![0u8; i + 1]).unwrap();
         }
 
-        let single = size_of(dir.path(), 1).unwrap();
-        let multi = size_of(dir.path(), 8).unwrap();
+        let single = size_of(dir.path(), 1, &Arc::default()).unwrap();
+        let multi = size_of(dir.path(), 8, &Arc::default()).unwrap();
         assert_eq!(single.bytes, multi.bytes);
     }
 
     #[test]
     fn empty_directory_is_zero() {
         let dir = temp_dir("walk-empty");
-        let report = size_of(dir.path(), 3).unwrap();
+        let report = size_of(dir.path(), 3, &Arc::default()).unwrap();
         assert_eq!(report.bytes, 0);
         assert!(report.errors.is_empty());
     }

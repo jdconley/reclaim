@@ -20,12 +20,16 @@
 pub mod activity;
 pub mod cli;
 pub mod detectors;
+pub mod exclude;
+pub mod format;
 pub mod git;
 pub mod json;
 pub mod model;
 pub mod parallel;
 pub mod process;
+pub mod progress;
 pub mod safety;
+pub mod scene;
 #[cfg(test)]
 pub mod testutil;
 pub mod walk;

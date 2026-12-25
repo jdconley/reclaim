@@ -2,7 +2,7 @@
 //! cache that the tool itself recreates on demand, so these skip the git-ignore check entirely
 //! (see [`crate::safety::RepoContext::NoRepo`]).
 
-use super::{Detection, Detector};
+use super::{Detection, Detector, Scan};
 use crate::model::Candidate;
 use crate::safety::RepoContext;
 use std::path::{Path, PathBuf};
@@ -18,7 +18,8 @@ impl Detector for PackageCacheDetector {
         "Global package manager download/build caches (uv, pnpm, npm, go, act) that the tool itself re-downloads or rebuilds on demand."
     }
 
-    fn detect(&self, home: &Path) -> Vec<Detection> {
+    fn detect(&self, scan: &Scan) -> Vec<Detection> {
+        let home = scan.home;
         known_cache_paths(home)
             .into_iter()
             .filter(|(path, _)| path.exists())
@@ -79,7 +80,7 @@ mod tests {
         fs::create_dir_all(home.path().join(".cache/uv")).unwrap();
         // .npm deliberately not created.
 
-        let detections = PackageCacheDetector.detect(home.path());
+        let detections = PackageCacheDetector.detect(&Scan::quiet(home.path()));
         assert_eq!(detections.len(), 1);
         assert_eq!(detections[0].candidate.category, "package-caches");
         assert!(matches!(detections[0].context, RepoContext::NoRepo));
@@ -89,6 +90,8 @@ mod tests {
     #[test]
     fn empty_home_yields_no_detections() {
         let home = temp_dir("caches-empty");
-        assert!(PackageCacheDetector.detect(home.path()).is_empty());
+        assert!(PackageCacheDetector
+            .detect(&Scan::quiet(home.path()))
+            .is_empty());
     }
 }

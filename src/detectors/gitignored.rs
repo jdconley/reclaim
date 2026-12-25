@@ -7,10 +7,11 @@
 //! where this kind of bloat has repeatedly accumulated unnoticed: each worktree is an
 //! independent checkout nobody routinely runs `cargo clean` or `rm -rf node_modules` in.
 
-use super::{Detection, Detector};
+use super::{Detection, Detector, Scan};
 use crate::git;
 use crate::model::Candidate;
 use crate::parallel;
+use crate::progress::Stage;
 use crate::safety::RepoContext;
 use std::path::{Path, PathBuf};
 
@@ -25,28 +26,41 @@ impl Detector for GitignoredDetector {
         "Directories a repository's own .gitignore already declares disposable (via `git clean -ndX`), found across known AI coding agent worktree roots. No directory names are hardcoded."
     }
 
-    fn detect(&self, home: &Path) -> Vec<Detection> {
+    fn detect(&self, scan: &Scan) -> Vec<Detection> {
+        let home = scan.home;
+        scan.progress.stage(Stage::Repos, None);
         let mut repos = Vec::new();
         for root in harness_worktree_roots(home) {
-            if !root.exists() {
+            if !root.exists() || scan.exclusions.covers(&root) {
                 continue;
             }
             // A bounded depth: these roots have a known, shallow shape (one or two levels of
             // worktree directories before reaching an actual repo checkout), not an arbitrary
             // deep tree, so there is no need (and no safe way) to scan without a limit.
-            repos.extend(git::find_repo_roots(&root, 6));
+            repos.extend(git::find_repo_roots(
+                &root,
+                6,
+                scan.exclusions,
+                scan.progress,
+            ));
         }
 
         // Each repository needs its own `git clean -ndX` subprocess; run one after another, those
         // dominate the scan of a large `~/src`.
+        scan.progress.stage(Stage::Ignored, Some(repos.len()));
         let ignored = parallel::map(&repos, parallel::default_threads(), |repo| {
-            git::list_ignored(repo)
+            let _work = scan.progress.work(repo);
+            let ignored = git::list_ignored(repo);
+            scan.progress
+                .add(ignored.as_ref().map_or(0, Vec::len) as u64);
+            ignored
         });
 
         let mut detections = Vec::new();
         for (repo, paths) in repos.iter().zip(ignored) {
             let paths = paths.unwrap_or_else(|err| {
-                eprintln!("warning: could not scan {}: {err}", repo.display());
+                scan.progress
+                    .warn(format!("warning: could not scan {}: {err}", repo.display()));
                 Vec::new()
             });
             detections.extend(paths.into_iter().map(|path| Detection {
@@ -113,7 +127,7 @@ mod tests {
         fs::create_dir_all(&repo).unwrap();
         init_repo_with_ignored_dir(&repo);
 
-        let detections = GitignoredDetector.detect(home.path());
+        let detections = GitignoredDetector.detect(&Scan::quiet(home.path()));
         assert_eq!(detections.len(), 1);
         assert!(detections[0].candidate.path.ends_with("build-output"));
         assert_eq!(detections[0].candidate.category, "gitignored");
@@ -151,7 +165,7 @@ mod tests {
         .unwrap();
         fs::create_dir_all(repo.join(".whatever-this-repo-calls-it-cache")).unwrap();
 
-        let detections = GitignoredDetector.detect(home.path());
+        let detections = GitignoredDetector.detect(&Scan::quiet(home.path()));
         assert_eq!(detections.len(), 1);
         assert!(detections[0]
             .candidate
@@ -167,7 +181,9 @@ mod tests {
         fs::create_dir_all(&repo).unwrap();
         init_repo_with_ignored_dir(&repo);
 
-        assert!(GitignoredDetector.detect(home.path()).is_empty());
+        assert!(GitignoredDetector
+            .detect(&Scan::quiet(home.path()))
+            .is_empty());
     }
 
     #[test]
@@ -178,7 +194,7 @@ mod tests {
         init_repo_with_ignored_dir(&repo);
         fs::write(repo.join("scratch-notes.txt"), b"just some untracked notes").unwrap();
 
-        let detections = GitignoredDetector.detect(home.path());
+        let detections = GitignoredDetector.detect(&Scan::quiet(home.path()));
         assert_eq!(detections.len(), 1);
         assert!(detections[0].candidate.path.ends_with("build-output"));
     }

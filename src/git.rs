@@ -2,14 +2,17 @@
 //! logic (`.gitignore`, `.git/info/exclude`, global excludes, nested `.gitignore` files are all
 //! already handled correctly by git itself); it only ever asks git for an answer.
 
+use crate::exclude::Exclusions;
+use crate::parallel::default_threads;
 use crate::process::{self, DEFAULT_TIMEOUT};
+use crate::progress::Progress;
 use std::collections::VecDeque;
 use std::ffi::OsString;
 use std::os::unix::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Condvar, Mutex};
 use std::thread;
 use std::time::Duration;
 
@@ -158,44 +161,40 @@ pub fn is_clean(repo_root: &Path) -> Result<bool, String> {
 /// [`crate::walk::size_of`]: a real `~/src` can contain millions of directories once build
 /// output and `node_modules` trees are counted, and a single-threaded `read_dir` recursion over
 /// that is slow purely from syscall latency, independent of how small `max_depth` is kept.
-pub fn find_repo_roots(start: &Path, max_depth: usize) -> Vec<PathBuf> {
-    let threads = std::thread::available_parallelism()
-        .map(|n| n.get())
-        .unwrap_or(4);
-    find_repo_roots_with_threads(start, max_depth, threads)
-}
-
-struct RepoSearch {
-    queue: Mutex<VecDeque<(PathBuf, usize)>>,
-    cvar: Condvar,
-    pending: AtomicUsize,
-    roots: Mutex<Vec<PathBuf>>,
-}
-
-fn find_repo_roots_with_threads(start: &Path, max_depth: usize, threads: usize) -> Vec<PathBuf> {
-    let threads = threads.max(1);
-    let search = Arc::new(RepoSearch {
+///
+/// `start` must not be in an excluded folder itself; excluded folders below it are not entered.
+pub fn find_repo_roots(
+    start: &Path,
+    max_depth: usize,
+    exclusions: &Exclusions,
+    progress: &Progress,
+) -> Vec<PathBuf> {
+    let search = RepoSearch {
         queue: Mutex::new(VecDeque::from([(start.to_path_buf(), max_depth)])),
         cvar: Condvar::new(),
         pending: AtomicUsize::new(1),
         roots: Mutex::new(Vec::new()),
-    });
-
-    let handles: Vec<_> = (0..threads)
-        .map(|_| {
-            let search = Arc::clone(&search);
-            thread::spawn(move || repo_search_worker(&search))
-        })
-        .collect();
-    for handle in handles {
-        let _ = handle.join();
-    }
-
-    let roots = match search.roots.lock() {
-        Ok(guard) => guard.clone(),
-        Err(poisoned) => poisoned.into_inner().clone(),
+        exclusions,
+        progress,
     };
-    roots
+    thread::scope(|scope| {
+        for _ in 0..default_threads() {
+            scope.spawn(|| repo_search_worker(&search));
+        }
+    });
+    match search.roots.into_inner() {
+        Ok(roots) => roots,
+        Err(poisoned) => poisoned.into_inner(),
+    }
+}
+
+struct RepoSearch<'a> {
+    queue: Mutex<VecDeque<(PathBuf, usize)>>,
+    cvar: Condvar,
+    pending: AtomicUsize,
+    roots: Mutex<Vec<PathBuf>>,
+    exclusions: &'a Exclusions,
+    progress: &'a Progress,
 }
 
 fn repo_search_worker(search: &RepoSearch) {
@@ -233,6 +232,10 @@ fn repo_search_worker(search: &RepoSearch) {
 }
 
 fn visit_for_repos(search: &RepoSearch, dir: &Path, depth_remaining: usize) {
+    if search.exclusions.is_excluded(dir) {
+        return;
+    }
+    search.progress.glance(dir);
     if dir.join(".git").exists() {
         let mut roots = match search.roots.lock() {
             Ok(guard) => guard,
@@ -241,6 +244,7 @@ fn visit_for_repos(search: &RepoSearch, dir: &Path, depth_remaining: usize) {
         // A repository's own working tree can still contain nested repos (submodules, or a
         // harness's own sub-worktrees), so this does not stop the walk from continuing below.
         roots.push(dir.to_path_buf());
+        search.progress.add(1);
     }
 
     if depth_remaining == 0 {
@@ -394,8 +398,12 @@ mod tests {
             init_repo(&repo);
         }
 
-        let mut roots = find_repo_roots(dir.path(), 4);
-        roots.sort();
-        assert_eq!(roots.len(), 2);
+        let find = |exclusions: &Exclusions| {
+            find_repo_roots(dir.path(), 4, exclusions, &Progress::hidden())
+        };
+        assert_eq!(find(&Exclusions::default()).len(), 2);
+
+        let exclusions = Exclusions::new(&[worktrees.join("one")]).unwrap();
+        assert_eq!(find(&exclusions), [worktrees.join("two")]);
     }
 }

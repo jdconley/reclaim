@@ -7,7 +7,9 @@ pub mod caches;
 pub mod gitignored;
 pub mod xcode;
 
+use crate::exclude::Exclusions;
 use crate::model::Candidate;
+use crate::progress::Progress;
 use crate::safety::RepoContext;
 use std::path::Path;
 
@@ -15,6 +17,28 @@ use std::path::Path;
 pub struct Detection {
     pub candidate: Candidate,
     pub context: RepoContext,
+}
+
+/// What a detector gets to work with.
+pub struct Scan<'a> {
+    /// The user's home directory.
+    pub home: &'a Path,
+    /// Folders not to look into. The CLI also filters what detectors return, so honoring this
+    /// only saves a detector time.
+    pub exclusions: &'a Exclusions,
+    pub progress: &'a Progress,
+}
+
+#[cfg(test)]
+impl<'a> Scan<'a> {
+    /// Nothing excluded and nothing displayed.
+    pub fn quiet(home: &'a Path) -> Self {
+        Self {
+            home,
+            exclusions: Box::leak(Box::default()),
+            progress: Box::leak(Box::new(Progress::hidden())),
+        }
+    }
 }
 
 /// A category of disposable disk usage `reclaim` knows how to find.
@@ -25,10 +49,10 @@ pub trait Detector {
     /// One sentence explaining what this detector looks for and why it's considered safe,
     /// shown by `reclaim categories`.
     fn description(&self) -> &'static str;
-    /// Find candidates under `home` (the user's home directory). Detectors are expected to be
+    /// Find candidates under the user's home directory. Detectors are expected to be
     /// cheap to run (metadata-only traversal and a handful of subprocess calls); the expensive
     /// part, recursively sizing each candidate, happens afterward in the CLI layer.
-    fn detect(&self, home: &Path) -> Vec<Detection>;
+    fn detect(&self, scan: &Scan) -> Vec<Detection>;
 }
 
 /// Every built-in detector, in the order `reclaim categories` and `reclaim scan` present them.

@@ -1,6 +1,6 @@
 [package]
 name = "reclaim"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 authors = ["JD Conley"]
 description = "A zero-dependency, memory-safe Rust CLI that finds and safely reclaims disk space from dev-tool caches and AI coding agent worktree bloat."
