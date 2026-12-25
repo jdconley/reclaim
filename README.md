@@ -14,11 +14,11 @@ Finds the build junk that AI agent worktrees and dev tools leave behind,<br>chec
 ![macOS and Linux](https://img.shields.io/badge/runs_on-macOS_%7C_Linux-d75fd7)
 ![Zero dependencies](https://img.shields.io/badge/dependencies-0-ffaf00)
 
-<a href="demo/reclaim-demo.mp4"><img src="assets/scan.gif" width="720" alt="reclaim scanning a Mac: a green monster eats its way along a pile of blocks while the total climbs to 322.4 GB"></a>
+<a href="#demo"><img src="assets/scan.gif" width="720" alt="reclaim scanning a Mac: a green monster eats its way along a pile of blocks while the total climbs to 322.4 GB"></a>
 
 <sub>A real scan of one Mac, sped up, with folder names changed. The total is an upper limit: see <a href="#sizes">Sizes</a>.</sub>
 
-**[▶ Watch the 38-second demo](demo/reclaim-demo.mp4)**
+**[▶ Watch the 38-second demo](#demo)**
 
 [Install](#install) · [Set up your agent](#set-up-your-agent) · [Usage](#usage) · [Is it safe?](#safety-model)
 
@@ -34,6 +34,15 @@ reclaim scan
 
 `scan` never deletes anything. When you have read the list, `reclaim clean --yes` deletes it, and
 `--only` or `--exclude` narrows it down. Or [set up your agent](#set-up-your-agent) and just ask.
+
+## Demo
+
+A real scan, then a real agent that finds the junk, keeps the photos, and deletes only what it was
+told to. There is sound.
+
+https://github.com/user-attachments/assets/e4379cd4-60b8-436c-b3b5-2835e3b4db9d
+
+[Download the video](https://github.com/jdconley/reclaim/raw/main/demo/reclaim-demo.mp4)
 
 ## Why this exists
 
