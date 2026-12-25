@@ -88,7 +88,7 @@ pub enum Verdict {
 pub struct Finding {
     pub candidate: Candidate,
     pub verdict: Verdict,
-    /// Apparent size in bytes, when it was possible to compute one.
+    /// How many bytes deleting it would free, when it was possible to compute that.
     pub bytes: Option<u64>,
 }
 

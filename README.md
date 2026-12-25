@@ -151,6 +151,13 @@ Candidates outside any repository (plain tool caches) skip the first two by cons
 Only candidates that clear every check are ever deleted, and only with `clean --yes`, which runs
 the checks again immediately before each deletion.
 
+## Sizes
+
+A size is the disk space that deleting the folder would free, not the length of its files. A file
+that is hard-linked from somewhere else, as pnpm does with its store, counts for nothing, because
+the other link keeps the data. One case cannot be detected: files cloned on APFS, macOS's file
+system, share their data invisibly, so a folder full of clones frees less than it says.
+
 ## Performance notes
 
 The `gitignored` detector spawns one `git` subprocess per discovered repository (`git clean

@@ -10,9 +10,10 @@
 //! The design (a shared queue, an atomic pending-work counter, and a condvar to avoid busy-wait)
 //! is a standard pattern, not a reimplementation of any specific crate's internals.
 
-use std::collections::VecDeque;
-use std::fs;
+use std::collections::{HashMap, VecDeque};
+use std::fs::{self, Metadata};
 use std::io;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -30,9 +31,10 @@ pub struct WalkError {
 /// The result of recursively sizing a directory (or file).
 #[derive(Debug, Clone, Default)]
 pub struct SizeReport {
-    /// Sum of on-disk file lengths under the root, in bytes. Symbolic links are counted as
-    /// their own (small) size and are never followed, so cycles and double-counting are not
-    /// possible.
+    /// What deleting the root would free, in bytes: the disk space its files take up, which for a
+    /// sparse file is less than its length. A file that also has a hard link somewhere else, such
+    /// as in pnpm's store, counts for nothing, since that link keeps the data. Symbolic links are
+    /// never followed.
     pub bytes: u64,
     pub errors: Vec<WalkError>,
 }
@@ -43,10 +45,36 @@ struct Shared {
     pending: AtomicUsize,
     total_bytes: AtomicU64,
     live: Arc<AtomicU64>,
+    /// How many of the links to a file with several have been seen, by device and inode.
+    links: Mutex<HashMap<(u64, u64), u64>>,
     errors: Mutex<Vec<WalkError>>,
 }
 
-/// Recursively compute the apparent size of `root`, which may be a file or a directory.
+impl Shared {
+    fn count(&self, file: &Metadata) {
+        if file.nlink() > 1 {
+            let mut links = match self.links.lock() {
+                Ok(guard) => guard,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            let seen = links.entry((file.dev(), file.ino())).or_default();
+            *seen += 1;
+            if *seen != file.nlink() {
+                return;
+            }
+        }
+        let bytes = on_disk(file);
+        self.total_bytes.fetch_add(bytes, Ordering::Relaxed);
+        self.live.fetch_add(bytes, Ordering::Relaxed);
+    }
+}
+
+fn on_disk(file: &Metadata) -> u64 {
+    // Always in units of 512 bytes, whatever the block size of the disk.
+    file.blocks() * 512
+}
+
+/// Recursively compute how much space deleting `root` would free, which may be a file or a directory.
 ///
 /// Uses up to `threads` worker threads (always at least one). Returns a [`SizeReport`] rather
 /// than a plain integer because a partial result (with recorded errors) is more useful than a
@@ -57,9 +85,10 @@ struct Shared {
 pub fn size_of(root: &Path, threads: usize, live: &Arc<AtomicU64>) -> io::Result<SizeReport> {
     let meta = fs::symlink_metadata(root)?;
     if !meta.is_dir() {
-        live.fetch_add(meta.len(), Ordering::Relaxed);
+        let bytes = if meta.nlink() > 1 { 0 } else { on_disk(&meta) };
+        live.fetch_add(bytes, Ordering::Relaxed);
         return Ok(SizeReport {
-            bytes: meta.len(),
+            bytes,
             errors: Vec::new(),
         });
     }
@@ -71,6 +100,7 @@ pub fn size_of(root: &Path, threads: usize, live: &Arc<AtomicU64>) -> io::Result
         pending: AtomicUsize::new(1),
         total_bytes: AtomicU64::new(0),
         live: Arc::clone(live),
+        links: Mutex::default(),
         errors: Mutex::new(Vec::new()),
     });
 
@@ -176,10 +206,7 @@ fn visit_directory(shared: &Shared, path: &Path) {
             }
             shared.cvar.notify_one();
         } else {
-            shared
-                .total_bytes
-                .fetch_add(metadata.len(), Ordering::Relaxed);
-            shared.live.fetch_add(metadata.len(), Ordering::Relaxed);
+            shared.count(&metadata);
         }
     }
 }
@@ -200,14 +227,27 @@ mod tests {
     use super::*;
     use crate::testutil::temp_dir;
 
+    fn write(path: &Path, length: usize) {
+        use std::io::Write;
+        let mut file = fs::File::create(path).unwrap();
+        file.write_all(&vec![1u8; length]).unwrap();
+        // Some file systems only settle how much space a file takes once it is written out.
+        file.sync_all().unwrap();
+    }
+
+    fn used(path: &Path) -> u64 {
+        fs::metadata(path).unwrap().blocks() * 512
+    }
+
     #[test]
     fn sizes_a_single_file() {
         let dir = temp_dir("walk-single-file");
         let file = dir.path().join("a.txt");
-        fs::write(&file, b"hello world").unwrap();
+        write(&file, 11);
 
         let report = size_of(&file, 2, &Arc::default()).unwrap();
-        assert_eq!(report.bytes, 11);
+        assert_eq!(report.bytes, used(&file));
+        assert!(report.bytes >= 11);
         assert!(report.errors.is_empty());
     }
 
@@ -215,15 +255,41 @@ mod tests {
     fn sums_nested_directories() {
         let dir = temp_dir("walk-nested");
         fs::create_dir_all(dir.path().join("a/b/c")).unwrap();
-        fs::write(dir.path().join("a/one.bin"), vec![0u8; 100]).unwrap();
-        fs::write(dir.path().join("a/b/two.bin"), vec![0u8; 250]).unwrap();
-        fs::write(dir.path().join("a/b/c/three.bin"), vec![0u8; 7]).unwrap();
+        let files = ["a/one.bin", "a/b/two.bin", "a/b/c/three.bin"].map(|f| dir.path().join(f));
+        for (file, length) in files.iter().zip([100, 25_000, 7]) {
+            write(file, length);
+        }
 
         let live = Arc::new(AtomicU64::new(1));
         let report = size_of(dir.path(), 4, &live).unwrap();
-        assert_eq!(report.bytes, 100 + 250 + 7);
+        assert_eq!(report.bytes, files.iter().map(|f| used(f)).sum::<u64>());
+        assert!(report.bytes >= 100 + 25_000 + 7);
         assert_eq!(live.load(Ordering::Relaxed), 1 + report.bytes);
         assert!(report.errors.is_empty());
+    }
+
+    #[test]
+    fn counts_only_what_deleting_would_free() {
+        let dir = temp_dir("walk-freed");
+        let root = dir.path().join("node_modules");
+        fs::create_dir_all(root.join("sub")).unwrap();
+
+        // Also in a store outside the folder: deleting this link frees nothing.
+        write(&dir.path().join("store"), 50_000);
+        fs::hard_link(dir.path().join("store"), root.join("shared")).unwrap();
+        // Every link is in the folder: counts, but once.
+        write(&root.join("twice"), 9_000);
+        fs::hard_link(root.join("twice"), root.join("sub/twice")).unwrap();
+        // A file with a hole takes less space than its length.
+        let sparse = fs::File::create(root.join("sparse")).unwrap();
+        sparse.set_len(1 << 30).unwrap();
+
+        let report = size_of(&root, 4, &Arc::default()).unwrap();
+        let expected = used(&root.join("twice")) + used(&root.join("sparse"));
+        assert_eq!(report.bytes, expected);
+        assert!(report.bytes < 1 << 20);
+        let shared = size_of(&root.join("shared"), 1, &Arc::default()).unwrap();
+        assert_eq!(shared.bytes, 0);
     }
 
     #[test]
@@ -231,7 +297,7 @@ mod tests {
         let dir = temp_dir("walk-thread-parity");
         for i in 0..20 {
             fs::create_dir_all(dir.path().join(format!("d{i}"))).unwrap();
-            fs::write(dir.path().join(format!("d{i}/f.bin")), vec![0u8; i + 1]).unwrap();
+            write(&dir.path().join(format!("d{i}/f.bin")), i * 3000 + 1);
         }
 
         let single = size_of(dir.path(), 1, &Arc::default()).unwrap();

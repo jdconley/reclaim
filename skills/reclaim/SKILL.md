@@ -46,10 +46,11 @@ Read the totals, then the biggest items (use the path printed above):
 
 ```sh
 jq .summary "$scan"
-jq -r '[.items[] | select(.safe)][:25][] | "\(.bytes / 1e6 | round) MB\t\(.category)\t\(.path)"' "$scan"
+jq -r '[.items[] | select(.safe)][:25][] | "\(.bytes / 1073741824 * 10 | round / 10) GB\t\(.category)\t\(.path)"' "$scan"
 ```
 
-Items are sorted largest first. Without `jq`, use any JSON parser.
+Items are sorted largest first. Dividing by 1073741824 gives the same GB that `reclaim` prints. Without
+`jq`, use any JSON parser.
 
 ## 3. Let the user choose
 
@@ -79,8 +80,9 @@ user never saw. Do that only if they asked for exactly that. `--exclude <DIR>` p
 ## 5. Report
 
 From the JSON: `bytes_freed`, anything in `delete_errors`, and chosen items with `"deleted": false`
-along with their `skip_detail`. The exit code is 0 only if every deletion worked. Sizes are file
-sizes, so the disk may gain less when files are shared or cloned; `df -h ~` shows the real change.
+along with their `skip_detail`. The exit code is 0 only if every deletion worked. Files that
+macOS cloned share their space invisibly, so the disk may gain less than `bytes_freed`: compare
+`df -k ~` before and after, and report the real change if it differs.
 
 ## Do not work around a refusal
 

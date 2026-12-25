@@ -119,7 +119,8 @@ fn only_deletes_what_was_named() {
         assert!(kept.join("file").exists(), "{kept:?}\n{stdout}");
     }
     assert_eq!(stdout.matches("\"path\"").count(), 1, "{stdout}");
-    assert!(stdout.contains(r#""bytes_freed":4,"#), "{stdout}");
+    assert!(stdout.contains(r#""bytes_freed":"#), "{stdout}");
+    assert!(stdout.contains(r#""deleted":true,"path""#), "{stdout}");
     assert!(stdout.contains(r#""safe_items":1,"#), "{stdout}");
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("found nothing to reclaim in"), "{stderr}");
