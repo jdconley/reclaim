@@ -2,28 +2,28 @@
 class Reclaim < Formula
   desc "Safely reclaim disk space from dev-tool caches and AI agent worktrees"
   homepage "https://github.com/jdconley/reclaim"
-  version "0.2.0"
+  version "0.3.0"
   license "MIT"
 
   on_macos do
     on_arm do
-      url "https://github.com/jdconley/reclaim/releases/download/v0.2.0/reclaim-aarch64-apple-darwin.tar.gz"
-      sha256 "4ae25b960ef0ffc5c1620677c34e7c46db8d69673a26503aababf53501333ab9"
+      url "https://github.com/jdconley/reclaim/releases/download/v0.3.0/reclaim-aarch64-apple-darwin.tar.gz"
+      sha256 "e851f1d32b32329c1de506f3f24fb75c9792e71e1df07e298f67d612598befb0"
     end
     on_intel do
-      url "https://github.com/jdconley/reclaim/releases/download/v0.2.0/reclaim-x86_64-apple-darwin.tar.gz"
-      sha256 "cbe066e6f58bc4be4ba8ef03f54940b7e1dc0b03ca12330c2e24694a170d595d"
+      url "https://github.com/jdconley/reclaim/releases/download/v0.3.0/reclaim-x86_64-apple-darwin.tar.gz"
+      sha256 "4dfca2ad3d6586a9b4fed299ef196b4df3cec932bf35ca59564f44ea3159db6f"
     end
   end
 
   on_linux do
     on_arm do
-      url "https://github.com/jdconley/reclaim/releases/download/v0.2.0/reclaim-aarch64-unknown-linux-musl.tar.gz"
-      sha256 "fb921eac6184c6e17259f184eb1d475b0c7a2ee64d64592e4b52a0dcc89a2e20"
+      url "https://github.com/jdconley/reclaim/releases/download/v0.3.0/reclaim-aarch64-unknown-linux-musl.tar.gz"
+      sha256 "7b4456299e451c782a6edceff95d63a0ad88f0d93a57b18c3dda7c225f03f6ee"
     end
     on_intel do
-      url "https://github.com/jdconley/reclaim/releases/download/v0.2.0/reclaim-x86_64-unknown-linux-musl.tar.gz"
-      sha256 "e5e64f8f1e6abc0b6bc203bf1698571b24c3bdd231fcf24a4da1295eb599170f"
+      url "https://github.com/jdconley/reclaim/releases/download/v0.3.0/reclaim-x86_64-unknown-linux-musl.tar.gz"
+      sha256 "57063dff8c815001a71333a1613ab6a140800ed3c7fec49e7725f8ffde77e851"
     end
   end
 
